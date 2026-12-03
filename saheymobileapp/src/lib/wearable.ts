@@ -18,8 +18,10 @@ export const HALO_COMMAND_UUID =
 export const matchesWearableName = (name: string) => name.trim().toLowerCase() === WEARABLE_NAME.toLowerCase();
 export type NearbyWearable = { id: string; name: string; rssi: number; connectable: boolean };
 export type WearablePhase = 'idle' | 'permission' | 'scanning' | 'connecting' | 'connected' | 'disconnected' | 'error';
+export type WearableReadiness = 'checking' | 'ready' | 'permission-required' | 'bluetooth-off' | 'unavailable';
 export type WearableSnapshot = {
   phase: WearablePhase;
+  readiness: WearableReadiness;
   devices: NearbyWearable[];
   remembered: SavedWearable | null;
   connected: SavedWearable | null;
@@ -27,7 +29,7 @@ export type WearableSnapshot = {
   message: { text: string; receivedAt: number } | null;
   messageStatus: string;
 };
-let snapshot: WearableSnapshot = { phase: 'idle', devices: [], remembered: null, connected: null, error: null, message: null, messageStatus: 'Connect your wearable to receive messages.' };
+let snapshot: WearableSnapshot = { phase: 'idle', readiness: 'checking', devices: [], remembered: null, connected: null, error: null, message: null, messageStatus: 'Connect your wearable to receive messages.' };
 const notificationSources = new Set<string>();
 const sourceKey = (service: string, characteristic: string) => `${service.toLowerCase()}/${characteristic.toLowerCase()}`;
 const listeners = new Set<() => void>();
@@ -115,21 +117,24 @@ export function bluetoothUnavailableReason(): string | null {
   return null;
 }
 
-async function ready(): Promise<NativeManager> {
+async function ready(requestPermissions = true): Promise<NativeManager> {
   const unavailable = bluetoothUnavailableReason();
-  if (unavailable) throw new Error(unavailable);
+  if (unavailable) { update({ readiness: 'unavailable' }); throw new Error(unavailable); }
   const permissions = Number(Platform.Version) >= 31
     ? [PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN, PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT]
     : [PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION];
-  const granted = await PermissionsAndroid.requestMultiple(permissions);
-  if (!permissions.every(p => granted[p] === PermissionsAndroid.RESULTS.GRANTED)) {
+  const allowed = requestPermissions
+    ? await PermissionsAndroid.requestMultiple(permissions).then(granted => permissions.every(p => granted[p] === PermissionsAndroid.RESULTS.GRANTED))
+    : (await Promise.all(permissions.map(p => PermissionsAndroid.check(p)))).every(Boolean);
+  if (!allowed) {
+    update({ readiness: 'permission-required' });
     throw new Error('Nearby devices permission is required. Allow it in Android Settings for Halo, then scan again. Android 11 and earlier also require location services.');
   }
   if (!manager) {
     try {
       // Deliberately lazy: loading the native module inside Expo Go would crash at startup.
       manager = (require('react-native-ble-manager') as typeof import('react-native-ble-manager')).default;
-    } catch { throw new Error('This app build does not include Bluetooth. Install a new Halo development build, then try again.'); }
+    } catch { update({ readiness: 'unavailable' }); throw new Error('This app build does not include Bluetooth. Install a new Halo development build, then try again.'); }
   }
   const native = manager;
   if (!startPromise) {
@@ -178,6 +183,7 @@ async function ready(): Promise<NativeManager> {
           }
         }),
         native.onDidUpdateState(event => {
+          update({ readiness: event.state === 'on' ? 'ready' : ['off', 'turning_off', 'turning_on'].includes(event.state) ? 'bluetooth-off' : 'unavailable' });
           if (event.state !== 'on') {
             connectionVersion++;
             cancelWearableSetupSession();
@@ -187,11 +193,26 @@ async function ready(): Promise<NativeManager> {
           }
         }),
       ];
-    }).catch(error => { subscriptions.forEach(s => s.remove()); subscriptions = []; startPromise = null; throw error; });
+    }).catch(error => { subscriptions.forEach(s => s.remove()); subscriptions = []; startPromise = null; update({ readiness: 'unavailable' }); throw error; });
   }
   await startPromise;
-  if (await native.checkState() !== 'on') throw new Error('Turn on Bluetooth in Android settings, then scan again.');
+  const bluetoothState = await native.checkState();
+  if (bluetoothState !== 'on') {
+    const switchedOff = ['off', 'turning_off', 'turning_on'].includes(bluetoothState);
+    update({ readiness: switchedOff ? 'bluetooth-off' : 'unavailable' });
+    throw new Error(switchedOff ? 'Turn on Bluetooth in Android settings, then scan again.' : 'Bluetooth is unavailable on this device.');
+  }
+  update({ readiness: 'ready' });
   return native;
+}
+
+let readinessTask: Promise<void> | null = null;
+// Opening the page checks readiness without displaying a permission prompt or starting a scan.
+export function refreshWearableReadiness(): Promise<void> {
+  if (!readinessTask) readinessTask = ready(false).then(() => undefined).catch(() => {
+    if (snapshot.readiness === 'checking' || snapshot.readiness === 'ready') update({ readiness: 'unavailable' });
+  }).finally(() => { readinessTask = null; });
+  return readinessTask;
 }
 
 export async function refreshRememberedWearable() {

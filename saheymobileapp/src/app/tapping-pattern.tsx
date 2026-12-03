@@ -343,7 +343,7 @@ function receiveBraceletTap(count: number) {
   return (
     <>
       <Stack.Screen options={{
-        title: 'Tapping Pattern', headerTitleAlign: 'center', headerTintColor: '#091C57',
+        title: 'Tapping Pattern', headerTitleAlign: 'center', headerTintColor: '#172B4D',
         headerStyle: { backgroundColor: '#FFFFFF' },
         gestureEnabled: !busy && (isSaved || count === 0), headerBackVisible: false,
         headerLeft: () => (
@@ -358,7 +358,7 @@ function receiveBraceletTap(count: number) {
         contentContainerStyle={[styles.container, { paddingBottom: Math.max(insets.bottom, 24) }]}>
         {phase === 'loading' ? (
           <View style={styles.center}>
-            <ActivityIndicator color="#091C57" />
+            <ActivityIndicator color="#172B4D" />
             <Text style={styles.description}>Loading your pattern…</Text>
           </View>
         ) : phase === 'load-error' ? (
@@ -373,6 +373,7 @@ function receiveBraceletTap(count: number) {
         ) : (
           <>
             <View style={styles.intro}>
+              <Text style={styles.sectionLabel}>Pattern instructions</Text>
               <Text style={styles.heading} accessibilityRole="header">{title}</Text>
               <Text style={styles.description}>{description}</Text>
               <View style={styles.noticeSlot}>
@@ -392,6 +393,8 @@ function receiveBraceletTap(count: number) {
             </View>
             {phase === 'save-error' && <Text style={styles.error} accessibilityRole="alert">{error}</Text>}
             <View style={styles.actions}>
+              <Text style={styles.cardTitle}>Record your pattern</Text>
+              <Text style={styles.description}>Recording starts only when you press Begin wearable setup.</Text>
               {phase === 'save-error' && <Button label="Try saving again" onPress={() => { void finishPattern(); }} />}
               <Button
                 label="Begin wearable setup"
@@ -401,8 +404,12 @@ function receiveBraceletTap(count: number) {
               {!!error && phase !== 'save-error' && (
                 <Text style={styles.error}>{error}</Text>
         )}
+            </View>
+            <View style={styles.actions}>
+              <Text style={styles.cardTitle}>Pattern settings</Text>
+              <Text style={styles.description}>Start a new pattern or return to your Halo tools.</Text>
               <Button label="Reset pattern" secondary disabled={busy} onPress={() => showDialog('reset')} />
-              <Button label="Back to setup menu" quiet={!isSaved} disabled={busy} onPress={requestExit} />
+              <Button label="Back to setup menu" secondary disabled={busy} onPress={requestExit} />
             </View>
           </>
         )}
@@ -442,39 +449,41 @@ function Button({ label, onPress, secondary = false, quiet = false, disabled = f
     <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
       style={({ pressed }) => [styles.button, secondary && styles.secondary, quiet && styles.quiet,
         disabled && styles.disabled, pressed && styles.pressed]}>
-      <Text style={styles.buttonText}>{label}</Text>
+      <Text style={[styles.buttonText, (secondary || quiet) && styles.secondaryText]}>{label}</Text>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#F5F7FB' },
-  container: { flexGrow: 1, width: '100%', maxWidth: 640, alignSelf: 'center', padding: 24, paddingTop: 28 },
-  intro: { minHeight: 190 },
-  heading: { fontSize: 26, fontWeight: '700', color: '#091C57', marginBottom: 12 },
-  description: { fontSize: 17, lineHeight: 24, color: '#091C57' },
-  noticeSlot: { minHeight: 68, justifyContent: 'center', paddingVertical: 10 },
-  warning: { color: '#B00020', backgroundColor: '#FFE0E0', borderRadius: 12,
+  screen: { flex: 1, backgroundColor: '#F7F8FC' },
+  container: { flexGrow: 1, width: '100%', maxWidth: 640, alignSelf: 'center', padding: 24, gap: 20 },
+  intro: { padding: 20, gap: 10, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E9E5F5', borderRadius: 16 },
+  heading: { fontSize: 26, lineHeight: 33, fontWeight: '700', color: '#172B4D' },
+  description: { fontSize: 15, lineHeight: 23, color: '#172B4D' },
+  sectionLabel: { fontSize: 12, fontWeight: '700', color: '#173B70', letterSpacing: 1.2, textTransform: 'uppercase' },
+  noticeSlot: { justifyContent: 'center' },
+  warning: { color: '#C62828', backgroundColor: '#FFE0E0', borderRadius: 12,
     fontSize: 16, lineHeight: 22, fontWeight: '700', paddingVertical: 10, paddingHorizontal: 16 },
-  back: { fontSize: 17, color: '#091C57', paddingVertical: 8, paddingRight: 12 },
+  back: { fontSize: 17, color: '#172B4D', paddingVertical: 8, paddingRight: 12 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
-  countCard: { minHeight: 170, padding: 16, backgroundColor: '#DEEBFF', borderRadius: 16,
+  countCard: { minHeight: 170, padding: 16, backgroundColor: '#E9E5F5', borderColor: '#A99BD4', borderWidth: 1, borderRadius: 16,
     alignItems: 'center', justifyContent: 'center' },
-  cardTitle: { color: '#091C57', fontSize: 21, fontWeight: '700', textAlign: 'center' },
-  count: { color: '#091C57', fontSize: 68, lineHeight: 82, fontWeight: '700', textAlign: 'center', fontVariant: ['tabular-nums'] },
-  status: { color: '#091C57', fontSize: 17, textAlign: 'center' },
-  actions: { marginTop: 'auto', paddingTop: 40, gap: 12 },
+  cardTitle: { color: '#172B4D', fontSize: 18, fontWeight: '600', lineHeight: 25 },
+  count: { color: '#172B4D', fontSize: 68, lineHeight: 82, fontWeight: '700', textAlign: 'center', fontVariant: ['tabular-nums'] },
+  status: { color: '#172B4D', fontSize: 17, textAlign: 'center' },
+  actions: { padding: 20, gap: 12, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E9E5F5', borderRadius: 16 },
   button: { flexGrow: 1, flexShrink: 1, minHeight: 48, paddingHorizontal: 14, paddingVertical: 12,
-    justifyContent: 'center', backgroundColor: '#C9E0FF', borderColor: '#C9E0FF', borderWidth: 1.5, borderRadius: 10 },
-  secondary: { backgroundColor: '#FFFFFF', borderColor: '#091C57' },
+    justifyContent: 'center', backgroundColor: '#173B70', borderColor: '#173B70', borderWidth: 1, borderRadius: 12 },
+  secondary: { backgroundColor: '#E9E5F5', borderColor: '#A99BD4' },
   quiet: { backgroundColor: '#FFFFFF', borderColor: 'transparent' },
-  buttonText: { color: '#091C57', fontSize: 17, fontWeight: '700', textAlign: 'center' },
+  buttonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '600', textAlign: 'center' },
+  secondaryText: { color: '#173B70' },
   disabled: { opacity: 0.45 },
   pressed: { opacity: 0.7 },
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.40)', alignItems: 'center', justifyContent: 'center', padding: 24 },
+  backdrop: { flex: 1, backgroundColor: 'rgba(23,43,77,0.40)', alignItems: 'center', justifyContent: 'center', padding: 24 },
   dialog: { width: '100%', maxWidth: 400, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 24 },
-  dialogTitle: { color: '#091C57', fontSize: 25, fontWeight: '700', textAlign: 'center', marginBottom: 16 },
-  dialogMessage: { color: '#091C57', fontSize: 17, lineHeight: 24, textAlign: 'center', marginBottom: 28 },
+  dialogTitle: { color: '#172B4D', fontSize: 25, fontWeight: '700', textAlign: 'center', marginBottom: 16 },
+  dialogMessage: { color: '#172B4D', fontSize: 17, lineHeight: 24, textAlign: 'center', marginBottom: 28 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  error: { color: '#B00020', fontSize: 15, lineHeight: 22, marginTop: 16 },
+  error: { color: '#C62828', fontSize: 15, lineHeight: 22, marginTop: 16 },
 });

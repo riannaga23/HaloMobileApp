@@ -1,4 +1,4 @@
-﻿const test = require('node:test');
+const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -6,146 +6,81 @@ const vm = require('node:vm');
 const ts = require('typescript');
 
 function fixture(options = {}) {
-  const slots = [], effects = [], shares = [], maps = [], cache = new Map();
-  let cursor = 0, captures = 0, tree;
-  const appState = { currentState: 'active' };
-  const location = { latitude: 40.712876, longitude: -74.006123, acquiredAt: new Date().toISOString(), accuracyMeters: 75 };
+  const slots = [], effects = [], writes = [], listeners = new Set();
+  let cursor = 0, tree, enabled = false, permissionChecks = 0, permissionRequests = 0, onAppState;
   const react = {
-    useState(initial) {
-      const index = cursor++;
-      slots[index] ??= { value: initial };
-      return [slots[index].value, value => { slots[index].value = value; }];
-    },
-    useRef(initial) { const index = cursor++; slots[index] ??= { current: initial }; return slots[index]; },
-    useEffect(callback) { const index = cursor++; if (!slots[index]) { slots[index] = {}; effects.push(() => { slots[index].cleanup = callback(); }); } },
+    useState(initial) { const i = cursor++; slots[i] ??= { value: initial }; return [slots[i].value, value => { slots[i].value = value; }]; },
+    useRef(initial) { const i = cursor++; slots[i] ??= { current: initial }; return slots[i]; },
+    useEffect(callback) { const i = cursor++; if (!slots[i]) { slots[i] = {}; effects.push(() => { slots[i].cleanup = callback(); }); } },
+  };
+  function publish(value) { enabled = value; listeners.forEach(listener => listener()); }
+  const preferences = {
+    isLocationSharingEnabled: () => enabled,
+    subscribeLocationSharing: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+    loadLocationSharing: async () => { if (options.failLoad) throw new Error('Storage unavailable'); publish(options.saved ?? false); return enabled; },
+    setLocationSharing: async value => { writes.push(value); if (!value) publish(false); if (options.failSave) throw new Error('Storage write failed'); if (options.save) await options.save(value); publish(value); },
   };
   const element = (type, props) => ({ type, props: props || {} });
-  function load(file) {
-    file = path.resolve(__dirname, '..', file);
-    if (!path.extname(file)) file += '.ts';
-    if (cache.has(file)) return cache.get(file).exports;
-    const module = { exports: {} }; cache.set(file, module);
-    const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-    vm.runInNewContext(code, {
-      module, exports: module.exports, console, Date, encodeURIComponent,
-      require: name => {
-        if (name === 'react') return react;
-        if (name === 'react/jsx-runtime') return { jsx: element, jsxs: element };
-        if (name === 'expo-location') return { getForegroundPermissionsAsync: async () => ({ granted: true }), hasServicesEnabledAsync: async () => true };
-        if (name === 'react-native') return {
-          AppState: appState, ScrollView: 'ScrollView', Text: 'Text', View: 'View',
-          Linking: { openURL: async url => maps.push(url), openSettings: async () => {} },
-          Share: { share: async content => { shares.push(content); if (options.shareError) throw new Error('Share unavailable'); return { action: 'dismissedAction' }; } },
-        };
-        if (name === '../components/ui/app-layout') return { AppButton: 'AppButton', ui: {} };
-        if (name === '../lib/distressLocation') return { getDistressLocation: async config => {
-          assert.equal(config.purpose, 'sharing');
-          captures++;
-          return options.capture ? options.capture(captures) : { location: { ...location, latitude: location.latitude + (captures - 1) * 0.01 } };
-        } };
-        if (name.startsWith('.')) return load(path.resolve(path.dirname(file), name));
-        throw new Error(`Unexpected import ${name}`);
-      },
-    }, { filename: file });
-    return module.exports;
-  }
-  const screen = load('src/app/location-sharing.tsx').default;
-  function render() { cursor = 0; tree = screen(); while (effects.length) effects.shift()(); }
-  function all(node) {
-    if (node == null || typeof node === 'boolean') return [];
-    if (Array.isArray(node)) return node.flatMap(item => all(item));
-    if (typeof node !== 'object') return [node];
-    return [node, ...all(node.props.children)];
-  }
-  function press(title) {
-    render();
-    const button = all(tree).find(node => node?.type === 'AppButton' && node.props.title === title);
-    assert.ok(button, `Missing button ${title}`);
-    button.props.onPress();
-  }
+  const module = { exports: {} };
+  const file = path.join(__dirname, '../src/app/location-sharing.tsx');
+  const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  vm.runInNewContext(code, { module, exports: module.exports, console, require: name => {
+    if (name === 'react') return react;
+    if (name === 'react/jsx-runtime') return { jsx: element, jsxs: element };
+    if (name === '../components/ui/app-layout') return { AppButton: 'AppButton', ui: {} };
+    if (name === '../lib/locationPreference') return preferences;
+    if (name === 'expo-location') return {
+      getForegroundPermissionsAsync: async () => { permissionChecks++; return options.permissionCheck ? options.permissionCheck() : options.permission ?? { granted: true, canAskAgain: true }; },
+      requestForegroundPermissionsAsync: async () => { permissionRequests++; return options.requestPermission ? options.requestPermission() : options.requestedPermission ?? { granted: true, canAskAgain: true }; },
+      hasServicesEnabledAsync: async () => options.servicesEnabled ?? true,
+    };
+    if (name === 'react-native') return { AppState: { addEventListener: (_event, callback) => { onAppState = callback; return { remove() {} }; } },
+      ScrollView: 'ScrollView', Switch: 'Switch', Text: 'Text', View: 'View', Linking: { openSettings: async () => {} } };
+    throw new Error(`Unexpected import ${name}`);
+  } }, { filename: file });
+  function render() { cursor = 0; tree = module.exports.default(); while (effects.length) effects.shift()(); }
+  function all(node) { if (node == null || typeof node === 'boolean') return []; if (Array.isArray(node)) return node.flatMap(all); if (typeof node !== 'object') return [node]; return [node, ...all(node.props.children)]; }
   async function settle() { await new Promise(resolve => setImmediate(resolve)); render(); }
   render();
-  return { shares, maps, location, appState, load, press, settle, captures: () => captures,
+  return { writes, settle, publish,
+    toggle: value => { render(); const control = all(tree).find(node => node?.type === 'Switch'); assert.equal(control.props.disabled, false); control.props.onValueChange(value); render(); },
     text: () => { render(); return all(tree).filter(node => typeof node === 'string').join(' '); },
-    unmount: () => slots.forEach(slot => slot.cleanup?.()) };
+    value: () => { render(); return all(tree).find(node => node?.type === 'Switch').props.value; },
+    buttons: () => { render(); return all(tree).filter(node => node?.type === 'AppButton').map(node => node.props.title); },
+    requests: () => permissionRequests, checks: () => permissionChecks, foreground: () => onAppState('active'),
+    unmount: () => slots.forEach(slot => slot.cleanup?.()),
+  };
 }
 
-test('manual location sharing happens only on press and obtains a new fix on each share', async () => {
-  const f = fixture();
-  await f.settle();
-  assert.equal(f.captures(), 0);
-  assert.equal(f.shares.length, 0);
-  f.press('Share my location'); await f.settle();
-  assert.equal(f.captures(), 1);
-  assert.equal(f.shares.length, 1);
-  const message = f.shares[0].message;
-  assert.match(message, /Approximate coordinates: 40.713, -74.006/);
-  const link = message.match(/https:\/\/\S+/)[0];
-  assert.equal(new URL(link).searchParams.get('query'), '40.713,-74.006');
-  assert.doesNotMatch(message, /40.712876|-74.006123/);
-  assert.match(message, /Captured:/);
-  assert.match(message, /about 75 meters/);
-  assert.match(message, /not live tracking/);
-  f.press('Open Google Maps'); await f.settle();
-  assert.equal(f.maps[0], link);
-  f.press('Share my location'); await f.settle();
-  assert.equal(f.captures(), 2);
-  assert.notEqual(f.shares[1].message, message);
-  assert.doesNotMatch(f.text(), /location shared|location sent/i);
+test('location page defaults off without requesting permission or collecting a position', async () => {
+  const f = fixture(); await f.settle(); assert.equal(f.value(), false); assert.equal(f.requests(), 0); assert.equal(f.writes.length, 0);
+  assert.match(f.text(), /Location sharing is off/); assert.match(f.text(), /without requesting or including your location/);
+  assert.equal(f.buttons().includes('Share my location'), false); assert.equal(f.buttons().includes('Open Google Maps'), false);
 });
-
-test('location failure clears the previous preview and never shares an old fix', async () => {
-  let succeed = true;
-  const f = fixture({ capture: async () => succeed ? { location: { latitude: 1, longitude: 2, acquiredAt: new Date().toISOString(), accuracyMeters: null } }
-    : { location: null, locationUnavailableReason: 'permission-denied' } });
-  f.press('Share my location'); await f.settle();
-  assert.equal(f.shares.length, 1);
-  succeed = false;
-  f.press('Share my location'); await f.settle();
-  assert.equal(f.shares.length, 1);
-  assert.match(f.text(), /Location access was not allowed/);
-  assert.doesNotMatch(f.text(), /Approximate coordinates: 1.000/);
+test('explicit enabling asks for permission and the same control can disable sharing', async () => {
+  const f = fixture({ permission: { granted: false, canAskAgain: true } }); await f.settle(); f.toggle(true); await f.settle();
+  assert.equal(f.requests(), 1); assert.equal(f.value(), true); assert.deepEqual(f.writes, [true]);
+  f.toggle(false); await f.settle(); assert.equal(f.value(), false); assert.deepEqual(f.writes, [true, false]);
 });
-
-test('concurrent presses share once and leaving the screen prevents a late share sheet', async () => {
+test('denied or permanently denied OS permission never enables app sharing', async () => {
+  for (const canAskAgain of [true, false]) {
+    const f = fixture({ permission: { granted: false, canAskAgain }, requestedPermission: { granted: false, canAskAgain: false } });
+    await f.settle(); f.toggle(true); await f.settle(); assert.equal(f.value(), false); assert.equal(f.writes.includes(true), false);
+    assert.equal(f.requests(), canAskAgain ? 1 : 0); assert.ok(f.buttons().includes('Open app settings'));
+  }
+});
+test('turning off during permission lookup prevents a late grant from enabling sharing', async () => {
   let release;
-  const pending = new Promise(resolve => { release = resolve; });
-  const f = fixture({ capture: () => pending });
-  f.press('Share my location');
-  f.press('Finding your location...');
-  assert.equal(f.captures(), 1);
-  f.unmount();
-  release({ location: f.location }); await f.settle();
-  assert.equal(f.shares.length, 0);
+  const f = fixture({ permission: { granted: false, canAskAgain: true }, requestPermission: () => new Promise(resolve => { release = resolve; }) });
+  await f.settle(); f.toggle(true); await f.settle(); assert.equal(f.value(), true); f.toggle(false); await f.settle();
+  release({ granted: true }); await f.settle(); assert.equal(f.value(), false); assert.deepEqual(f.writes, [false]);
 });
-
-test('backgrounding during capture does not open a late share sheet', async () => {
-  let release;
-  const f = fixture({ capture: () => new Promise(resolve => { release = resolve; }) });
-  f.press('Share my location');
-  f.appState.currentState = 'background';
-  release({ location: f.location }); await f.settle();
-  assert.equal(f.shares.length, 0);
-  assert.match(f.text(), /Return to Halo/);
+test('saved sharing remains switchable when phone services are off and refreshes on return', async () => {
+  const options = { saved: true, servicesEnabled: false }; const f = fixture(options); await f.settle(); assert.equal(f.value(), true);
+  assert.match(f.text(), /Phone location services are off/); const initial = f.checks(); options.servicesEnabled = true; f.foreground(); await f.settle();
+  assert.ok(f.checks() > initial); f.toggle(false); await f.settle(); assert.equal(f.value(), false);
 });
-
-test('share sheet failures recover and do not claim delivery', async () => {
-  const f = fixture({ shareError: true });
-  f.press('Share my location'); await f.settle();
-  assert.match(f.text(), /Unable to open sharing/);
-  f.press('Share my location'); await f.settle();
-  assert.equal(f.captures(), 2);
-  assert.doesNotMatch(f.text(), /location shared|location sent/i);
-});
-
-test('approximate sharing labels recent positions, low accuracy, zero coordinates and unknown accuracy', () => {
-  const f = fixture();
-  const format = f.load('src/lib/locationSharing.ts').locationShareContent;
-  const recent = format({ ...f.location, source: 'recent', accuracyMeters: 2000 });
-  assert.match(recent.message, /recent Halo location \(last known position\)/);
-  assert.equal(recent.coordinates, '40.71, -74.01');
-  assert.equal(new URL(recent.mapsUrl).searchParams.get('query'), '40.71,-74.01');
-  const zero = format({ ...f.location, latitude: 0, longitude: 0, accuracyMeters: null });
-  assert.equal(zero.coordinates, '0.000, 0.000');
-  assert.match(zero.message, /accuracy is unknown/);
+test('preference storage failures stay off and explain when revocation could not be persisted', async () => {
+  const failedLoad = fixture({ failLoad: true }); await failedLoad.settle(); assert.equal(failedLoad.value(), false); assert.match(failedLoad.text(), /preference could not be read/);
+  const f = fixture({ saved: true, failSave: true }); await f.settle(); f.toggle(false); await f.settle(); assert.equal(f.value(), false); assert.match(f.text(), /off for this session/);
 });

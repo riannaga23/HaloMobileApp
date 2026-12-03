@@ -2,6 +2,7 @@ import type { LocationUnavailableReason, PhoneLocation } from './distressLocatio
 
 export function locationUnavailableMessage(reason?: LocationUnavailableReason): string {
   switch (reason) {
+    case 'sharing-disabled': return 'Location sharing is turned off in Halo. You can enable it in Location Sharing.';
     case 'permission-denied': return 'Location access was not allowed. Allow it in your phone settings.';
     case 'services-disabled': return 'Location services are off. Turn them on in your phone settings.';
     case 'timeout': return 'Halo did not receive a current location from your phone in time. Check Location Accuracy in your phone settings, then try again.';
