@@ -6,6 +6,8 @@ import { getEmergencyContactEmails, loadEmergencyContacts } from './emergencyCon
 import { getDistressLocation, type DistressLocationSnapshot } from './distressLocation';
 import { alertStatusMessage } from './alertPresentation';
 import type { AlertState } from './alertPresentation';
+import { getAlertSender, loadUserProfile, type AlertSender } from './userProfile';
+import { getLocationRevocationVersion, isLocationSharingEnabled } from './locationPreference';
 
 type EmailStatus = AlertState;
 let status: EmailStatus = { phase: 'idle', message: 'Waiting for a confirmed distress signal.' };
@@ -22,8 +24,11 @@ function update(next: EmailStatus) {
 
 type Incident = {
   receivedAt: number;
-  payload: { type: 'CONFIRMED_DISTRESS'; eventId: string; occurredAt: string; to?: string[] } & Partial<DistressLocationSnapshot>;
+  payload: { type: 'CONFIRMED_DISTRESS'; eventId: string; occurredAt: string; to?: string[]; sender?: AlertSender } & Partial<DistressLocationSnapshot>;
   locationCaptured?: boolean;
+  profileCaptured?: boolean;
+  locationConsentVersion?: number;
+  requestStarted?: boolean;
   task?: Promise<void>;
   accepted: boolean;
 };
@@ -93,17 +98,41 @@ async function submit(incident: Incident) {
       incident.payload.to = getEmergencyContactEmails(await loadEmergencyContacts());
     }
     const url = endpoint();
+    if (!incident.profileCaptured) {
+      let profileTimeout: ReturnType<typeof setTimeout> | undefined;
+      // Consent and details are captured once for this initiated alert, just like its contacts/location.
+      try {
+        const profile = await Promise.race([
+          loadUserProfile(),
+          new Promise<null>(resolve => { profileTimeout = setTimeout(() => resolve(null), 2_000); }),
+        ]);
+        const sender = profile ? getAlertSender(profile) : undefined;
+        if (sender) incident.payload.sender = sender;
+      } catch { /* Optional profile storage must never block a distress alert or expose stale details. */ }
+      finally { if (profileTimeout !== undefined) clearTimeout(profileTimeout); }
+      incident.profileCaptured = true;
+    }
     if (!incident.locationCaptured) {
+      incident.locationConsentVersion = getLocationRevocationVersion();
       update({ phase: 'sending', message: 'Getting the phone’s location for the distress email…' });
       Object.assign(incident.payload, await getDistressLocation());
       incident.locationCaptured = true;
     }
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt) await new Promise(resolve => setTimeout(resolve, attempt * 1500));
+      const locationRevoked = !isLocationSharingEnabled() || incident.locationConsentVersion !== getLocationRevocationVersion();
+      if (locationRevoked && incident.payload.location && incident.requestStarted) {
+        throw new Error('Location sharing was turned off after this alert was submitted. This earlier alert may already have been sent; its delivery could not be confirmed.');
+      }
+      if (locationRevoked && !incident.requestStarted) {
+        incident.payload.location = null;
+        incident.payload.locationUnavailableReason = 'sharing-disabled';
+      }
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15_000);
       let retryable = true;
       try {
+        incident.requestStarted = true;
         const response = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -138,6 +167,7 @@ async function submit(incident: Incident) {
           : 'The alert service did not confirm that location was included. Restart the email service to load the location update.';
         const message = `The email provider accepted a test distress email for all ${result.ids.length} saved emergency contact(s). ${locationMessage} Delivery is not confirmed; check the recipient inboxes.`;
         const next: EmailStatus = { phase: 'accepted', message, locationStatus,
+          ...(incident.payload.sender ? { profileStatus: result.profileIncluded === true ? 'included' as const : 'unconfirmed' as const } : {}),
           ...(unavailable ? { locationUnavailableReason: incident.payload.locationUnavailableReason } : {}),
           ...(included && incident.payload.location?.source === 'recent' ? { locationSource: 'recent' } : {}) };
         update(next);

@@ -69,7 +69,7 @@ test('uses saved contact recipients from the app and only confirms a provider em
   const response = await f.handle(request(payload({ to: ['saved-contact@recipient.test'] })));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await response.json(), { success: true, ids: ['email-123'], accepted: 1, location: { status: 'unavailable', reason: 'unavailable' } });
+  assert.deepEqual(await response.json(), { success: true, ids: ['email-123'], accepted: 1, location: { status: 'unavailable', reason: 'unavailable' }, profileIncluded: false });
   const body = JSON.parse(f.calls[0].body);
   assert.deepEqual(body.to, ['saved-contact@recipient.test']);
   assert.equal(body.from, ENV.HALO_FROM_EMAIL);
@@ -230,7 +230,7 @@ test('standalone adapter serves the same validated flow without a real email', a
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   const base = `http://127.0.0.1:${server.address().port}`;
-  assert.deepEqual(await (await fetch(`${base}/health`)).json(), { service: 'halo-distress-email', locationReportingVersion: 1 });
+  assert.deepEqual(await (await fetch(`${base}/health`)).json(), { service: 'halo-distress-email', locationReportingVersion: 1, profileReportingVersion: 1, locationPreferenceVersion: 1 });
   const response = await fetch(`${base}/distress`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload()) });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).ids[0], 'adapter-id');
@@ -243,8 +243,10 @@ function clientFixture(options = {}) {
   const alerts = [];
   const cache = new Map();
   const storage = options.storage || new Map([['halo.emergency-contacts-email', JSON.stringify(options.contacts ?? [{ name: 'One', email: 'one@recipient.test' }])]]);
+  // Existing location scenarios model a user who explicitly enabled Halo location sharing.
+  if (options.locationSharing !== null && !storage.has('halo.location-sharing.v1')) storage.set('halo.location-sharing.v1', JSON.stringify({ version: 1, enabled: options.locationSharing ?? true }));
   let currentTime = NOW;
-  const locationCalls = { permissionChecks: 0, permissionRequests: 0, servicesChecks: 0, positions: 0, recentPositions: 0 };
+  const locationCalls = { permissionChecks: 0, permissionRequests: 0, servicesChecks: 0, positions: 0, recentPositions: 0, watchRemovals: 0 };
   class Clock extends Date { static now() { return currentTime; } }
   function load(file) {
     file = path.resolve(__dirname, '..', file);
@@ -254,6 +256,7 @@ function clientFixture(options = {}) {
     const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
     vm.runInNewContext(code, {
       module, exports: module.exports, console, URL, AbortController, Date: Clock, __DEV__: false,
+      localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
       process: { env: options.env ?? { EXPO_PUBLIC_API_URL: 'http://dev-host:8083/' } },
       setTimeout: (callback, ms) => options.scheduleTimeout ? options.scheduleTimeout(callback, ms)
         : setTimeout(callback, ms === 15_000 ? (options.timeoutMs ?? ms) : ms === 12_000 ? 40 : ms === 8_000 ? 5 : ms === 60_000 ? 80 : ms === 45_000 ? 45 : 0),
@@ -262,12 +265,12 @@ function clientFixture(options = {}) {
         calls.push(args);
         if (options.fetch) return options.fetch(...args);
         const body = JSON.parse(args[1].body);
-        return Response.json({ success: true, ids: body.to.map((_, n) => `client-email-id-${n}`), location: body.location
+        return Response.json({ success: true, ids: body.to.map((_, n) => `client-email-id-${n}`), profileIncluded: !!body.sender, location: body.location
           ? { status: 'included', acquiredAt: body.location.acquiredAt, source: body.location.source || 'current' }
           : { status: 'unavailable', reason: body.locationUnavailableReason } });
       },
       require: name => {
-        if (name === 'react-native') return { Alert: { alert: (...args) => alerts.push(args) }, DeviceEventEmitter: options.emitter };
+        if (name === 'react-native') return { Alert: { alert: (...args) => alerts.push(args) }, DeviceEventEmitter: options.emitter, Platform: { OS: options.os ?? 'android' } };
         if (name === 'expo-constants') return { __esModule: true, default: { expoConfig: { hostUri: options.hostUri } } };
         if (name === 'expo-device') return { isDevice: options.isDevice ?? true };
         if (name === 'expo-location') return {
@@ -288,6 +291,17 @@ function clientFixture(options = {}) {
             if (options.getPosition) return options.getPosition();
             return options.position ?? { coords: { latitude: 40.7128, longitude: -74.006, accuracy: 12 }, timestamp: currentTime };
           },
+          watchPositionAsync: async (config, callback, onError) => {
+            locationCalls.positions++;
+            assert.equal(config.accuracy, options.sharing ? 4 : 3);
+            assert.equal(config.mayShowUserSettingsDialog, false);
+            const handle = { remove: () => { locationCalls.watchRemovals++; } };
+            if (options.watchPosition) return options.watchPosition({ callback, onError, handle });
+            const position = options.getPosition ? await options.getPosition() : options.position
+              ?? { coords: { latitude: 40.7128, longitude: -74.006, accuracy: 12 }, timestamp: currentTime };
+            callback(position);
+            return handle;
+          },
           getLastKnownPositionAsync: async config => {
             locationCalls.recentPositions++;
             assert.deepEqual(JSON.parse(JSON.stringify(config)), { maxAge: 60000, requiredAccuracy: 1000 });
@@ -295,8 +309,14 @@ function clientFixture(options = {}) {
           },
         };
         if (name === 'expo-secure-store') return {
-          getItemAsync: async key => { if (options.failStorage) throw new Error('Could not read emergency contacts.'); return storage.get(key) ?? null; },
-          setItemAsync: async (key, value) => storage.set(key, value),
+          getItemAsync: async key => {
+            if (options.failStorage) throw new Error('Could not read emergency contacts.');
+            if (options.getLocationPreference && key === 'halo.location-sharing.v1') return options.getLocationPreference();
+            if (options.getProfile && key === 'halo.user-profile.v1') return options.getProfile();
+            if (options.failProfileStorage && key === 'halo.user-profile.v1') throw new Error('Could not read the profile.');
+            return storage.get(key) ?? null;
+          },
+          setItemAsync: async (key, value) => { if (options.setLocationPreference && key === 'halo.location-sharing.v1') await options.setLocationPreference(value); storage.set(key, value); },
         };
         if (name === 'react') return { useEffect: effect => { options.cleanup = effect(); } };
         if (name.startsWith('.')) return load(path.resolve(path.dirname(file), name));
@@ -618,12 +638,12 @@ test('all emergency contacts receive a distress signal with the phone coordinate
   assert.match(f.alerts[0][1], /includes the phone location/);
 });
 
-test('permission is requested if allowed and a granted permission adds location', async () => {
+test('automatic alerts never prompt for location permission after it was revoked in phone settings', async () => {
   const f = clientFixture({ permission: { granted: false, canAskAgain: true } });
   await f.service.sendConfirmedDistressEmail(f.signal());
-  assert.equal(f.locationCalls.permissionRequests, 1);
-  assert.equal(f.locationCalls.positions, 1);
-  assert.equal(JSON.parse(f.calls[0][1].body).location.latitude, 40.7128);
+  assert.equal(f.locationCalls.permissionRequests, 0);
+  assert.equal(f.locationCalls.positions, 0);
+  assert.equal(JSON.parse(f.calls[0][1].body).locationUnavailableReason, 'permission-denied');
 });
 
 test('denied permission, disabled services, errors and stale GPS do not block the distress email', async () => {
@@ -804,7 +824,7 @@ test('manual sharing waits past the distress cutoff and requests GPS-assisted ac
   let finished = false;
   const resultPromise = f.load('src/lib/distressLocation.ts').getDistressLocation({ purpose: 'sharing' }).then(result => { finished = true; return result; });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(timers.map(timer => timer.ms).sort((a, b) => a - b), [45000, 60000]);
+  assert.deepEqual(timers.filter(timer => !timer.cancelled).map(timer => timer.ms).sort((a, b) => a - b), [45000, 60000]);
   f.advance(15_000);
   for (const timer of timers) if (!timer.cancelled && timer.ms <= 15000) timer.callback();
   await new Promise(resolve => setImmediate(resolve));
@@ -843,11 +863,313 @@ test('manual permission timeout stops a late grant from starting a GPS lookup', 
     scheduleTimeout: (callback, ms) => { const timer = { callback, ms, cancelled: false }; timers.push(timer); return timer; },
     cancelTimeout: timer => { timer.cancelled = true; } });
   const pending = f.load('src/lib/distressLocation.ts').getDistressLocation({ purpose: 'sharing' });
-  assert.equal(timers[0].ms, 60000);
-  timers[0].callback();
+  await new Promise(resolve => setImmediate(resolve));
+  timers.find(timer => timer.ms === 60000).callback();
   assert.equal((await pending).locationUnavailableReason, 'timeout');
   release({ granted: true });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.locationCalls.positions, 0);
   assert.equal(f.locationCalls.recentPositions, 0);
+});
+
+test('profiles are optional and storing details never implies consent to email them', async () => {
+  for (const os of ['android', 'web']) {
+    const f = clientFixture({ os });
+    const profiles = f.load('src/lib/userProfile.ts');
+    assert.equal((await profiles.loadUserProfile()).setupComplete, false);
+    assert.equal(profiles.getAlertSender(await profiles.loadUserProfile()), undefined);
+    await profiles.saveUserProfile({ name: 'Private name', phoneNumber: '+1 202 555 0123', storageConsent: false, shareInAlerts: true });
+    let saved = await profiles.loadUserProfile();
+    assert.equal(saved.setupComplete, true);
+    assert.equal(saved.name, '');
+    assert.equal(saved.phoneNumber, '');
+    assert.equal(saved.shareInAlerts, false);
+    assert.doesNotMatch(f.storage.get('halo.user-profile.v1'), /Private name|555/);
+    saved = await profiles.saveUserProfile({ name: '  Alex  Example ', phoneNumber: '+1 202 555 0123', storageConsent: true, shareInAlerts: false });
+    assert.equal(saved.name, 'Alex Example');
+    assert.equal(profiles.getAlertSender(saved), undefined);
+    saved = await profiles.saveUserProfile({ ...saved, shareInAlerts: true });
+    assert.deepEqual(JSON.parse(JSON.stringify(profiles.getAlertSender(saved))), { name: 'Alex Example', phoneNumber: '+1 202 555 0123', sharingConsent: true });
+    await profiles.clearUserProfile();
+    saved = await profiles.loadUserProfile();
+    assert.equal(saved.name, '');
+    assert.equal(saved.phoneNumber, '');
+    assert.equal(saved.storageConsent, false);
+    assert.equal(saved.shareInAlerts, false);
+    assert.equal(saved.setupComplete, true);
+  }
+});
+
+test('profile validation rejects malformed personal details before storage', async () => {
+  const f = clientFixture();
+  const profiles = f.load('src/lib/userProfile.ts');
+  for (const input of [
+    { name: '' }, { name: 'x'.repeat(81) }, { name: 'Alex\nInjected' }, { name: 'Alex\u2028Injected' },
+    { phoneNumber: '123' }, { phoneNumber: '1234567890123456' }, { phoneNumber: '++12345678901' }, { phoneNumber: 'call me' },
+  ]) {
+    await assert.rejects(profiles.saveUserProfile({ name: 'Alex Example', phoneNumber: '', storageConsent: true, shareInAlerts: true, ...input }));
+    assert.equal(f.storage.has('halo.user-profile.v1'), false);
+  }
+});
+
+test('profile opt-out and unreadable storage never attach personal details to the alert', async () => {
+  for (const variation of [
+    { storageConsent: true, shareInAlerts: false }, { storageConsent: false, shareInAlerts: true },
+    { storageConsent: 'true', shareInAlerts: true }, { storageConsent: true, shareInAlerts: 'true' },
+    { failProfileStorage: true, storageConsent: true, shareInAlerts: true },
+  ]) {
+    const f = clientFixture({ failProfileStorage: variation.failProfileStorage });
+    f.storage.set('halo.user-profile.v1', JSON.stringify({ version: 1, setupComplete: true, name: 'Private Example', phoneNumber: '+1 202 555 0123', ...variation }));
+    await f.service.sendConfirmedDistressEmail(f.signal());
+    assert.equal(f.service.getDistressEmailStatus().phase, 'accepted');
+    assert.equal(JSON.parse(f.calls[0][1].body).sender, undefined);
+    assert.doesNotMatch(f.calls[0][1].body, /Private Example|555/);
+  }
+});
+
+test('all contacts receive the consented name, phone and named location in private messages', async () => {
+  let messages;
+  const server = serverFixture({ fetch: async (_url, init) => {
+    messages = JSON.parse(init.body);
+    return Response.json({ data: messages.map((_, index) => ({ id: `profile-${index}` })) });
+  } });
+  const f = clientFixture({ contacts: [{ name: 'One', email: 'one@recipient.test' }, { name: 'Two', email: 'two@recipient.test' }],
+    fetch: (url, init) => server.handle(new Request(url, init)) });
+  await f.load('src/lib/userProfile.ts').saveUserProfile({ name: 'Alex Example', phoneNumber: '+1 202 555 0123', storageConsent: true, shareInAlerts: true });
+  await f.service.sendConfirmedDistressEmail(f.signal());
+  assert.equal(messages.length, 2);
+  for (const message of messages) {
+    assert.match(message.text, /Halo user: Alex Example/);
+    assert.match(message.text, /Phone number: \+1 202 555 0123/);
+    assert.match(message.text, /Alex Example was reported at this location when their phone captured it:/);
+    assert.match(message.text, /Google Maps:/);
+    assert.match(message.text, /GPS acquired:/);
+    assert.equal(message.to.length, 1);
+  }
+  assert.match(f.alerts[0][1], /profile details were included/);
+});
+
+test('profiles stay stable during retries and revoked consent applies to the next signal', async () => {
+  let count = 0;
+  const f = clientFixture({ fetch: async () => {
+    if (++count === 1) {
+      await f.load('src/lib/userProfile.ts').clearUserProfile();
+      throw new Error('Lost acknowledgement');
+    }
+    return Response.json({ success: true, ids: ['profile-accepted'], profileIncluded: true });
+  } });
+  await f.load('src/lib/userProfile.ts').saveUserProfile({ name: 'Alex Example', phoneNumber: '', storageConsent: true, shareInAlerts: true });
+  await f.service.sendConfirmedDistressEmail(f.signal());
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls[0][1].body, f.calls[1][1].body);
+  assert.equal(JSON.parse(f.calls[0][1].body).sender.name, 'Alex Example');
+  f.advance(60001);
+  await f.service.sendConfirmedDistressEmail(f.signal());
+  assert.equal(JSON.parse(f.calls.at(-1)[1].body).sender, undefined);
+});
+
+test('server rejects personal details without explicit sharing consent or valid fields', async () => {
+  for (const sender of [null, false, [], {}, { name: 'Alex' }, { name: 'Alex', sharingConsent: false },
+    { name: 'Alex', sharingConsent: 'true' }, { name: 'x'.repeat(81), sharingConsent: true },
+    { name: 'Alex\nInjected', sharingConsent: true }, { name: 'Alex', phoneNumber: '123', sharingConsent: true },
+    { name: 'Alex', phoneNumber: '+1 202 555 0123\nHidden', sharingConsent: true }]) {
+    const f = serverFixture();
+    assert.equal((await f.handle(request(payload({ sender })))).status, 400);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test('name-only alerts explain missing location and profile changes cannot reuse an incident ID', async () => {
+  const f = serverFixture();
+  const sender = { name: 'Alex Example', sharingConsent: true };
+  const value = payload({ sender, location: null, locationUnavailableReason: 'permission-denied' });
+  const first = await (await f.handle(request(value))).json();
+  assert.equal(first.profileIncluded, true);
+  const text = JSON.parse(f.calls[0].body).text;
+  assert.match(text, /Halo user: Alex Example/);
+  assert.match(text, /Phone location unavailable/);
+  assert.doesNotMatch(text, /Phone number:|was reported at this location|Google Maps:/);
+  const duplicate = await (await f.handle(request(value))).json();
+  assert.equal(duplicate.duplicate, true);
+  assert.equal(duplicate.profileIncluded, true);
+  assert.equal(f.calls.length, 1);
+  assert.equal((await f.handle(request({ ...value, sender: { ...sender, name: 'Another Person' } }))).status, 409);
+});
+
+test('an older server response never falsely confirms profile inclusion or resends the accepted email', async () => {
+  const f = clientFixture({ fetch: async () => Response.json({ success: true, ids: ['old-profile-server'] }) });
+  await f.load('src/lib/userProfile.ts').saveUserProfile({ name: 'Alex Example', phoneNumber: '', storageConsent: true, shareInAlerts: true });
+  await f.service.sendConfirmedDistressEmail(f.signal());
+  assert.equal(f.service.getDistressEmailStatus().profileStatus, 'unconfirmed');
+  assert.match(f.alerts[0][1], /did not confirm that your profile details were included/);
+  await f.service.sendConfirmedDistressEmail(f.signal());
+  assert.equal(f.calls.length, 1);
+});
+
+test('a stalled profile read cannot delay an alert indefinitely or attach late profile data', async () => {
+  let release;
+  const f = clientFixture({ getProfile: () => new Promise(resolve => { release = resolve; }) });
+  await f.service.sendConfirmedDistressEmail(f.signal());
+  assert.equal(f.service.getDistressEmailStatus().phase, 'accepted');
+  assert.equal(JSON.parse(f.calls[0][1].body).sender, undefined);
+  const submitted = f.calls[0][1].body;
+  release(JSON.stringify({ version: 1, setupComplete: true, name: 'Late private name', phoneNumber: '', storageConsent: true, shareInAlerts: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.calls[0][1].body, submitted);
+  assert.doesNotMatch(submitted, /Late private name/);
+});
+
+test('missing, disabled, malformed or unreadable location preferences send alerts without any location API access', async () => {
+  for (const settings of [{ locationSharing: null }, { locationSharing: false }, { locationSharing: null, bad: true }, { getLocationPreference: async () => { throw new Error('Unreadable'); } }]) {
+    const f = clientFixture(settings);
+    if (settings.bad) f.storage.set('halo.location-sharing.v1', '{bad');
+    await f.service.sendConfirmedDistressEmail(f.signal());
+    const submitted = JSON.parse(f.calls[0][1].body);
+    assert.equal(submitted.location, null);
+    assert.equal(submitted.locationUnavailableReason, 'sharing-disabled');
+    assert.equal(f.locationCalls.permissionChecks, 0);
+    assert.equal(f.locationCalls.permissionRequests, 0);
+    assert.equal(f.locationCalls.servicesChecks, 0);
+    assert.equal(f.locationCalls.positions, 0);
+    assert.equal(f.locationCalls.recentPositions, 0);
+    assert.equal(f.service.getDistressEmailStatus().phase, 'accepted');
+  }
+});
+
+test('the location preference persists on native and web and revokes synchronously', async () => {
+  for (const os of ['android', 'web']) {
+    const f = clientFixture({ os, locationSharing: null });
+    const preferences = f.load('src/lib/locationPreference.ts');
+    assert.equal(await preferences.loadLocationSharing(), false);
+    await preferences.setLocationSharing(true);
+    assert.equal(await preferences.loadLocationSharing(), true);
+    const off = preferences.setLocationSharing(false);
+    assert.equal(preferences.isLocationSharingEnabled(), false);
+    await off;
+    assert.equal(await preferences.loadLocationSharing(), false);
+    assert.equal(JSON.parse(f.storage.get('halo.location-sharing.v1')).enabled, false);
+  }
+});
+
+test('a pending enable write cannot re-enable sharing after a newer disable', async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const f = clientFixture({ locationSharing: null, setLocationPreference: value => JSON.parse(value).enabled ? pending : undefined });
+  const preferences = f.load('src/lib/locationPreference.ts');
+  const seen = [];
+  preferences.subscribeLocationSharing(() => seen.push(preferences.isLocationSharingEnabled()));
+  const on = preferences.setLocationSharing(true);
+  const off = preferences.setLocationSharing(false);
+  assert.equal(preferences.isLocationSharingEnabled(), false);
+  release(); await Promise.all([on, off]);
+  assert.equal(preferences.isLocationSharingEnabled(), false);
+  assert.equal(JSON.parse(f.storage.get('halo.location-sharing.v1')).enabled, false);
+  assert.equal(seen.includes(true), false);
+});
+
+test('a stale stored enable read cannot undo a newer disable and failed writes stay off in memory', async () => {
+  let release;
+  const f = clientFixture({ getLocationPreference: () => new Promise(resolve => { release = resolve; }) });
+  const preferences = f.load('src/lib/locationPreference.ts');
+  const reading = preferences.loadLocationSharing();
+  const off = preferences.setLocationSharing(false);
+  release(JSON.stringify({ version: 1, enabled: true }));
+  await Promise.all([reading, off]);
+  assert.equal(preferences.isLocationSharingEnabled(), false);
+  const failed = clientFixture({ setLocationPreference: async () => { throw new Error('Write failed'); } });
+  const failedPreferences = failed.load('src/lib/locationPreference.ts');
+  await failedPreferences.loadLocationSharing();
+  await assert.rejects(failedPreferences.setLocationSharing(false));
+  assert.equal(await failedPreferences.loadLocationSharing(), false);
+});
+
+function controlledLocationFixture(options = {}) {
+  const timers = [];
+  const f = clientFixture({ ...options,
+    scheduleTimeout: (callback, ms) => { const timer = { callback, ms, cancelled: false }; timers.push(timer); return timer; },
+    cancelTimeout: timer => { timer.cancelled = true; },
+  });
+  return { ...f, timers };
+}
+
+test('disabling location cancels active and pending watchers, ignores late fixes and prevents cached fallback', async () => {
+  for (const delayed of [false, true]) {
+    let watch;
+    let release;
+    const registration = new Promise(resolve => { release = resolve; });
+    const f = controlledLocationFixture({ watchPosition: controls => { watch = controls; return delayed ? registration : controls.handle; } });
+    const preferences = f.load('src/lib/locationPreference.ts');
+    const capture = f.load('src/lib/distressLocation.ts').getDistressLocation();
+    await new Promise(resolve => setImmediate(resolve));
+    const off = preferences.setLocationSharing(false);
+    const result = await capture;
+    assert.equal(result.location, null);
+    assert.equal(result.locationUnavailableReason, 'sharing-disabled');
+    watch.callback({ coords: { latitude: 40, longitude: -74, accuracy: 10 }, timestamp: NOW });
+    release(watch.handle); await off;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.locationCalls.watchRemovals, 1);
+    assert.equal(f.locationCalls.recentPositions, 0);
+    assert.equal(f.timers.every(timer => timer.cancelled), true);
+  }
+});
+
+test('disabling during a permission check prevents a late permission result from starting location services', async () => {
+  let release;
+  const f = controlledLocationFixture({ permissionCheck: () => new Promise(resolve => { release = resolve; }) });
+  const capture = f.load('src/lib/distressLocation.ts').getDistressLocation();
+  await new Promise(resolve => setImmediate(resolve));
+  await f.load('src/lib/locationPreference.ts').setLocationSharing(false);
+  assert.equal((await capture).locationUnavailableReason, 'sharing-disabled');
+  release({ granted: true }); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.locationCalls.servicesChecks, 0);
+  assert.equal(f.locationCalls.positions, 0);
+});
+
+test('old coordinates are never retried after disabling, even if sharing is enabled again', async () => {
+  for (const reenable of [false, true]) {
+    const f = clientFixture({ fetch: async () => {
+      const preferences = f.load('src/lib/locationPreference.ts');
+      await preferences.setLocationSharing(false);
+      if (reenable) await preferences.setLocationSharing(true);
+      throw new Error('Acknowledgement lost');
+    } });
+    await f.service.sendConfirmedDistressEmail(f.signal());
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.service.getDistressEmailStatus().phase, 'failed');
+    assert.match(f.alerts[0][1], /already being submitted when location sharing was turned off/);
+  }
+});
+
+test('an alert already submitted may complete, while the next alert omits location after disabling', async () => {
+  let release;
+  let count = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const f = clientFixture({ fetch: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (++count === 1) await gate;
+    return Response.json({ success: true, ids: ['accepted'], location: body.location ? { status: 'included', source: 'current', acquiredAt: body.location.acquiredAt } : { status: 'unavailable', reason: body.locationUnavailableReason } });
+  } });
+  const pending = f.service.sendConfirmedDistressEmail(f.signal());
+  await new Promise(resolve => setImmediate(resolve));
+  await f.load('src/lib/locationPreference.ts').setLocationSharing(false);
+  release(); await pending;
+  assert.equal(f.service.getDistressEmailStatus().phase, 'accepted');
+  f.advance(60001); await f.service.sendConfirmedDistressEmail(f.signal());
+  assert.equal(JSON.parse(f.calls[1][1].body).location, null);
+  assert.equal(JSON.parse(f.calls[1][1].body).locationUnavailableReason, 'sharing-disabled');
+  assert.equal(f.locationCalls.positions, 1);
+});
+
+test('server explains deliberate location opt-out and rejects coordinates paired with opt-out', async () => {
+  const f = serverFixture();
+  const response = await f.handle(request(payload({ location: null, locationUnavailableReason: 'sharing-disabled' })));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).location.reason, 'sharing-disabled');
+  const text = JSON.parse(f.calls[0].body).text;
+  assert.match(text, /Location sharing was turned off in Halo/);
+  assert.doesNotMatch(text, /Google Maps:|Latitude:/);
+  const rejected = serverFixture();
+  assert.equal((await rejected.handle(request(payload({ locationUnavailableReason: 'sharing-disabled', location: { latitude: 40, longitude: -74, acquiredAt: new Date(NOW).toISOString(), accuracyMeters: 10 } })))).status, 400);
+  assert.equal(rejected.calls.length, 0);
 });

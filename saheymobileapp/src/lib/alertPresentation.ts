@@ -6,6 +6,7 @@ export type AlertState = {
   locationStatus?: 'included' | 'unavailable' | 'unconfirmed';
   locationUnavailableReason?: LocationUnavailableReason;
   locationSource?: 'recent';
+  profileStatus?: 'included' | 'unconfirmed';
 };
 
 export function alertStatusMessage(state: AlertState): string {
@@ -19,9 +20,12 @@ export function alertStatusMessage(state: AlertState): string {
       : state.locationStatus === 'unavailable' ? `Phone location was unavailable; the email explains this. ${locationUnavailableMessage(state.locationUnavailableReason)}`
       : state.locationStatus === 'unconfirmed' ? 'The alert service did not confirm that location was included. Restart the email service to load the location update.'
       : '';
-    return `Your alert was submitted to ${recipient}. ${location} Inbox delivery is not confirmed.`.replace(/\s+/g, ' ').trim();
+    const profile = state.profileStatus === 'included' ? 'Your profile details were included.'
+      : state.profileStatus === 'unconfirmed' ? 'The email service did not confirm that your profile details were included.' : '';
+    return `Your alert was submitted to ${recipient}. ${location} ${profile} Inbox delivery is not confirmed.`.replace(/\s+/g, ' ').trim();
   }
   const detail = state.message;
+  if (/Location sharing was turned off after this alert was submitted/.test(detail)) return 'This alert was already being submitted when location sharing was turned off. Delivery could not be confirmed; check with your contacts.';
   if (/Save at least one|Save an emergency contact|Save between 1/i.test(detail)) return 'Add an emergency contact before sending alerts.';
   if (/at most 10|up to 10/i.test(detail)) return 'You can save up to 10 emergency contacts.';
   if (/contact|placeholder/i.test(detail)) return 'Review your emergency contacts and make sure each person has a valid email address.';

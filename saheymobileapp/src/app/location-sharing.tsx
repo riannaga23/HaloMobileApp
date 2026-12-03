@@ -1,93 +1,90 @@
-﻿import * as Location from 'expo-location';
+import * as Location from 'expo-location';
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Linking, ScrollView, Share, Text, View } from 'react-native';
+import { AppState, Linking, ScrollView, Switch, Text, View } from 'react-native';
 import { AppButton, ui } from '../components/ui/app-layout';
-import { getDistressLocation, type PhoneLocation } from '../lib/distressLocation';
-import { locationShareContent, locationUnavailableMessage } from '../lib/locationSharing';
+import { isLocationSharingEnabled, loadLocationSharing, setLocationSharing, subscribeLocationSharing } from '../lib/locationPreference';
 
-type LocationState = 'checking' | 'enabled' | 'permission-needed' | 'disabled' | 'unavailable';
-
+type Access = 'checking' | 'ready' | 'permission-needed' | 'services-off' | 'unavailable';
 export default function LocationSharingScreen() {
-  const [status, setStatus] = useState<LocationState>('checking');
-  const [location, setLocation] = useState<PhoneLocation | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [enabled, setEnabled] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [enabling, setEnabling] = useState(false);
+  const [access, setAccess] = useState<Access>('checking');
   const [error, setError] = useState('');
-  const inFlight = useRef(false);
   const mounted = useRef(true);
   const version = useRef(0);
 
+  async function checkAccess() {
+    try {
+      const [permission, services] = await Promise.all([Location.getForegroundPermissionsAsync(), Location.hasServicesEnabledAsync()]);
+      if (mounted.current) setAccess(!permission.granted ? 'permission-needed' : services ? 'ready' : 'services-off');
+    } catch { if (mounted.current) setAccess('unavailable'); }
+  }
   useEffect(() => {
     mounted.current = true;
-    const attempt = ++version.current;
-    Promise.all([Location.getForegroundPermissionsAsync(), Location.hasServicesEnabledAsync()])
-      .then(([permission, enabled]) => {
-        if (mounted.current && attempt === version.current) setStatus(!permission.granted ? 'permission-needed' : enabled ? 'enabled' : 'disabled');
-      })
-      .catch(() => { if (mounted.current && attempt === version.current) setStatus('unavailable'); });
-    return () => { mounted.current = false; };
+    const unsubscribe = subscribeLocationSharing(() => { if (mounted.current) setEnabled(isLocationSharingEnabled()); });
+    loadLocationSharing().then(value => { if (mounted.current) setEnabled(value); })
+      .catch(() => { if (mounted.current) setError('Your preference could not be read. Location sharing is off.'); })
+      .finally(() => { if (mounted.current) setLoading(false); });
+    void checkAccess();
+    const appState = AppState.addEventListener('change', state => { if (state === 'active') void checkAccess(); });
+    return () => { mounted.current = false; version.current++; unsubscribe(); appState.remove(); };
   }, []);
 
-  async function shareLocation() {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    version.current++;
-    setBusy(true); setError(''); setLocation(null); setStatus('checking');
-    try {
-      const result = await getDistressLocation({ purpose: 'sharing' });
-      if (!mounted.current) return;
-      if (!result.location) {
-        setStatus(result.locationUnavailableReason === 'permission-denied' ? 'permission-needed'
-          : result.locationUnavailableReason === 'services-disabled' ? 'disabled' : 'unavailable');
-        setError(locationUnavailableMessage(result.locationUnavailableReason));
-        return;
-      }
-      setLocation(result.location);
-      setStatus('enabled');
-      if (AppState.currentState === 'background' || AppState.currentState === 'inactive') {
-        setError('Return to Halo and press Share my location to choose who to share with.');
-        return;
-      }
-      try { await Share.share({ message: locationShareContent(result.location).message }); }
-      catch { if (mounted.current) setError('Unable to open sharing. Please try again.'); }
-    } catch {
-      if (mounted.current) { setStatus('unavailable'); setError(locationUnavailableMessage()); }
-    } finally {
-      inFlight.current = false;
-      if (mounted.current) setBusy(false);
+  async function changeSharing(allowed: boolean) {
+    const attempt = ++version.current;
+    setError('');
+    if (!allowed) {
+      setEnabled(false); setEnabling(false);
+      try { await setLocationSharing(false); }
+      catch { if (mounted.current && attempt === version.current) setError('Sharing is off for this session, but the choice could not be saved. Try turning it off again before closing Halo.'); }
+      return;
     }
+    setEnabling(true); // Keep the switch available so an enable request can be cancelled.
+    try {
+      let permission = await Location.getForegroundPermissionsAsync();
+      if (!mounted.current || attempt !== version.current) return;
+      if (!permission.granted && permission.canAskAgain) permission = await Location.requestForegroundPermissionsAsync();
+      if (!mounted.current || attempt !== version.current) return;
+      if (!permission.granted) {
+        setAccess('permission-needed'); setError('Allow location access for Halo in your phone settings to enable sharing.');
+        return;
+      }
+      await setLocationSharing(true);
+      if (!mounted.current || attempt !== version.current) return;
+      setEnabled(isLocationSharingEnabled());
+      void checkAccess();
+    } catch { if (mounted.current && attempt === version.current) setError('Location sharing could not be enabled. Please try again.'); }
+    finally { if (mounted.current && attempt === version.current) setEnabling(false); }
   }
-
-  const preview = location ? locationShareContent(location) : null;
-  async function openMap() {
-    if (!preview) return;
-    try { await Linking.openURL(preview.mapsUrl); }
-    catch { if (mounted.current) setError('Unable to open the map. Please try again.'); }
-  }
-  const title = busy ? 'Finding your location...' : status === 'enabled' ? 'Location access enabled'
-    : status === 'checking' ? 'Checking location access...' : 'Location needs attention';
-  const description = status === 'enabled' ? 'Choose who to share with using your phone\'s share menu.'
-    : status === 'permission-needed' ? 'Allow location access when prompted, or enable it in app settings.'
-    : status === 'disabled' ? 'Turn on location services in your phone settings, then try again.'
-    : status === 'checking' ? 'Halo checks location when you choose to share.'
-    : 'Check your phone location settings and try again.';
-
+  const ready = enabled && access === 'ready';
   return <ScrollView style={ui.screen} contentContainerStyle={ui.content}>
-    <Text style={ui.heading}>Location sharing</Text>
-    <Text style={ui.body}>Share a Google Maps link and approximate coordinates whenever you choose.</Text>
-    <View style={ui.card} accessibilityLiveRegion="polite">
-      <Text style={ui.title}>{title}</Text>
-      <Text style={ui.body}>{description}</Text>
+    <View style={ui.pageHeader}>
+      <Text style={ui.heading}>Location sharing</Text>
+      <Text style={ui.body}>You control when Halo can use your phone location.</Text>
     </View>
-    <AppButton title={busy ? 'Finding your location...' : 'Share my location'} onPress={() => void shareLocation()} disabled={busy} />
-    {busy && <Text style={ui.body} accessibilityLiveRegion="polite">Your phone may need up to a minute to find its location. Keep Halo open.</Text>}
-    {status === 'permission-needed' && <AppButton secondary title="Open app settings" onPress={() => { void Linking.openSettings().catch(() => { if (mounted.current) setError('Allow location access for Halo in your phone settings.'); }); }} />}
-    {preview && <View style={ui.card}>
-      <Text style={ui.title}>{location?.source === 'recent' ? 'Recent location snapshot' : 'Location snapshot'}</Text>
-      <Text style={ui.body}>Approximate coordinates: {preview.coordinates}</Text>
-      <Text style={ui.body}>Captured: {preview.captured}. This snapshot does not update as you move.</Text>
-      <AppButton secondary title="Open Google Maps" onPress={() => void openMap()} disabled={busy} />
-    </View>}
-    {!!error && <Text style={ui.error} accessibilityRole="alert">{error}</Text>}
-    <Text style={ui.body}>Confirmed distress alerts automatically request your phone location for all saved emergency contacts. You do not need to share it here first. If location is unavailable, the alert still sends and the email explains why.</Text>
+    <View style={ui.card}>
+      <Text style={ui.title} accessibilityRole="header">Share my location with Halo</Text>
+      <Text style={ui.body}>Allow Halo to request your location for confirmed distress alerts and include a Maps link in emails to your saved emergency contacts.</Text>
+      <View style={ui.row}>
+        <Text style={[ui.label, { flex: 1 }]}>Share my location with app</Text>
+        <Switch accessibilityLabel="Share my location with Halo" value={enabled || enabling} disabled={loading}
+          trackColor={{ false: '#CCD2E0', true: '#A99BD4' }} thumbColor="#173B70" onValueChange={value => { void changeSharing(value); }} />
+      </View>
+      <View style={[ui.inset, ready ? ui.statusReady : ui.statusChecking]} accessibilityLiveRegion="polite">
+        <Text style={ui.title}>{loading ? 'Loading your preference...' : enabling ? 'Enabling location sharing...' : enabled ? 'Location sharing is on' : 'Location sharing is off'}</Text>
+        <Text style={ui.body}>{enabled ? access === 'permission-needed' ? 'Phone permission is disabled. Allow location access in settings.'
+          : access === 'services-off' ? 'Phone location services are off. Turn them on to include location in alerts.'
+          : 'Halo can request a position when a confirmed distress signal arrives.'
+          : 'Halo will send distress alerts without requesting or including your location.'}</Text>
+      </View>
+      {access === 'permission-needed' && <AppButton secondary title="Open app settings" onPress={() => { void Linking.openSettings().catch(() => { if (mounted.current) setError('Open your phone settings and allow location access for Halo.'); }); }} />}
+      {!!error && <Text style={ui.error} accessibilityRole="alert">{error}</Text>}
+    </View>
+    <View style={ui.card}>
+      <Text style={ui.title} accessibilityRole="header">Your choice, at any time</Text>
+      <Text style={ui.body}>Turn this off whenever you want. Halo stops an active lookup and leaves location out of alerts that have not been submitted.</Text>
+      <Text style={ui.body}>Alerts already submitted cannot be changed. Halo does not continuously track your location.</Text>
+    </View>
   </ScrollView>;
 }

@@ -3,6 +3,7 @@ const MAX_BODY_BYTES = 4096;
 const RETENTION_MS = 24 * 60 * 60 * 1000;
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const LOCATION_UNAVAILABLE = {
+  'sharing-disabled': 'Location sharing was turned off in Halo.',
   'permission-denied': 'Location permission was not granted on the phone.',
   'services-disabled': 'Location services were disabled on the phone.',
   timeout: 'The phone could not obtain a location before the GPS timeout.',
@@ -36,10 +37,33 @@ function locationSnapshot(payload, occurredAt, now) {
     ...(source === 'recent' ? { source } : {}) } };
 }
 
-function locationText(snapshot) {
+function senderSnapshot(payload) {
+  if (payload.sender === undefined) return undefined;
+  const value = payload.sender;
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.sharingConsent !== true) {
+    throw new Error('Profile details require explicit permission to share them in distress emails.');
+  }
+  if (typeof value.name !== 'string' || /[\u0000-\u001f\u007f\u2028\u2029]/u.test(value.name)) throw new Error('Invalid profile name.');
+  const name = value.name.trim().replace(/\s+/gu, ' ');
+  if (!name || name.length > 80) throw new Error('Invalid profile name.');
+  let phoneNumber;
+  if (value.phoneNumber !== undefined) {
+    if (typeof value.phoneNumber !== 'string' || /[\u0000-\u001f\u007f\u2028\u2029]/u.test(value.phoneNumber)) throw new Error('Invalid profile phone number.');
+    phoneNumber = value.phoneNumber.trim();
+    const digits = phoneNumber.replace(/\D/g, '');
+    if (!phoneNumber || phoneNumber.length > 32 || !/^\+?[0-9() .-]+$/.test(phoneNumber) || digits.length < 7 || digits.length > 15) throw new Error('Invalid profile phone number.');
+  }
+  return { name, ...(phoneNumber ? { phoneNumber } : {}), sharingConsent: true };
+}
+
+function locationText(snapshot, name) {
   if (!snapshot.location) return `Phone location unavailable. ${LOCATION_UNAVAILABLE[snapshot.locationUnavailableReason]}`;
   const { latitude, longitude, acquiredAt, accuracyMeters } = snapshot.location;
-  return (snapshot.location.source === 'recent' ? 'Recent phone location (last known position within one minute):\n' : 'Phone location near the distress signal:\n')
+  const heading = name ? snapshot.location.source === 'recent'
+    ? `Most recent reported location for ${name} (last known position within one minute):\n`
+    : `${name} was reported at this location when their phone captured it:\n`
+    : snapshot.location.source === 'recent' ? 'Recent phone location (last known position within one minute):\n' : 'Phone location near the distress signal:\n';
+  return heading
     + `Latitude: ${latitude}\nLongitude: ${longitude}\n`
     + `Google Maps: https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}\n`
     + `GPS acquired: ${acquiredAt}`
@@ -140,7 +164,7 @@ function createDistressEmailHandler({ env = process.env, fetch: send = globalThi
         || !ids.every(id => typeof id === 'string' && id.length > 0) || new Set(ids).size !== ids.length) {
         return { status: 502, body: { error: 'The email provider did not confirm every email. Delivery is unconfirmed.', retryable: true } };
       }
-      record.result = { success: true, ids, accepted: ids.length, location: record.locationResult };
+      record.result = { success: true, ids, accepted: ids.length, location: record.locationResult, profileIncluded: record.profileIncluded };
       return { status: 200, body: record.result };
     } catch {
       return { status: 502, body: { error: 'The email provider connection timed out or failed. Delivery is unconfirmed.', retryable: true } };
@@ -176,13 +200,16 @@ function createDistressEmailHandler({ env = process.env, fetch: send = globalThi
       return reply(400, { error: 'Replace placeholder email addresses in Emergency Contacts with real recipient addresses.', retryable: false });
     }
     let phoneLocation;
+    let sender;
     try { phoneLocation = locationSnapshot(payload, occurredAt, now()); }
+    catch (error) { return reply(400, { error: error.message, retryable: false }); }
+    try { sender = senderSnapshot(payload); }
     catch (error) { return reply(400, { error: error.message, retryable: false }); }
     let config;
     try { config = configuration(env); }
     catch (error) { return reply(503, { error: error.message, retryable: false }); }
 
-    const fingerprint = JSON.stringify({ occurredAt: new Date(occurredAt).toISOString(), recipients, ...phoneLocation });
+    const fingerprint = JSON.stringify({ occurredAt: new Date(occurredAt).toISOString(), recipients, ...phoneLocation, ...(sender ? { sender } : {}) });
     for (const [id, record] of incidents) {
       if (!record.task && now() - record.createdAt >= RETENTION_MS) incidents.delete(id);
     }
@@ -198,6 +225,7 @@ function createDistressEmailHandler({ env = process.env, fetch: send = globalThi
       if (incidents.size >= 2048) return reply(503, { error: 'The email service is busy. Try again later.', retryable: false });
       record = {
         eventId: payload.eventId, fingerprint, createdAt: now(),
+        profileIncluded: !!sender,
         // Acknowledge what went into the accepted provider payload, including on retries.
         locationResult: phoneLocation.location
           ? { status: 'included', acquiredAt: phoneLocation.location.acquiredAt, source: phoneLocation.location.source || 'current' }
@@ -207,7 +235,8 @@ function createDistressEmailHandler({ env = process.env, fetch: send = globalThi
           from: config.from, to: [email], subject: '[TEST] Halo Distress Signal',
           text: 'Halo received a CONFIRMED DISTRESS signal from the connected wearable.\n\n'
             + `Time: ${new Date(occurredAt).toISOString()}\n\n`
-            + `${locationText(phoneLocation)}\n\n`
+            + (sender ? `Halo user: ${sender.name}\n${sender.phoneNumber ? `Phone number: ${sender.phoneNumber}\n` : ''}\n` : '')
+            + `${locationText(phoneLocation, sender?.name)}\n\n`
             + 'This is a development test, not a real emergency.',
         })),
       };

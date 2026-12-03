@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { ui } from '../components/ui/app-layout';
+import { Alert, ScrollView, Text, TextInput, View } from 'react-native';
+import { AppButton, ui } from '../components/ui/app-layout';
 import { type EmergencyContact, getEmergencyContactEmails, loadEmergencyContacts, saveEmergencyContacts } from '../lib/emergencyContact';
 
 export default function EmergencyContactScreen() {
@@ -103,62 +103,58 @@ export default function EmergencyContactScreen() {
 
   return (
     <ScrollView style={ui.screen} contentContainerStyle={ui.content} keyboardShouldPersistTaps="handled">
-      <Text style={ui.heading}>Emergency contacts</Text>
-      <Text style={ui.body}>Distress emails go to these contacts and include your phone’s location when available. Save up to 10 people you trust.</Text>
+      <View style={ui.pageHeader}>
+        <Text style={ui.heading}>Emergency contacts</Text>
+        <Text style={ui.body}>Manage your trusted circle. Choose up to 10 people to receive your distress emails.</Text>
+      </View>
       {loading ? <Text>Loading contacts…</Text> : (
         <>
+          <View style={ui.card}>
+            <Text style={ui.title} accessibilityRole="header">Saved contacts ({contacts.length}/10)</Text>
+            <Text style={ui.body}>{contacts.length ? 'Every person listed here receives your confirmed distress alerts.' : 'Add your first contact below so someone can receive your alerts.'}</Text>
           {contacts.map((contact, index) => (
-            <View key={contact.email} style={styles.contact}>
+            <View key={contact.email} style={ui.inset}>
               <Text style={ui.title}>{contact.name}</Text>
               <Text style={ui.body}>{contact.email}</Text>
-              <View style={styles.actions}>
-              <Pressable accessibilityRole="button" accessibilityLabel={`Edit ${contact.name}`} style={styles.textAction} onPress={() => startEdit(index)} disabled={busy} hitSlop={8}>
-                <Text style={styles.link}>Edit</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel={`Remove ${contact.name}`} style={styles.textAction} onPress={() => confirmRemove(index)} disabled={busy} hitSlop={8}>
-                <Text style={[styles.link, styles.remove]}>Remove</Text>
-              </Pressable>
+              <View style={ui.actionRow}>
+                <AppButton secondary style={ui.actionButton} title="Edit" accessibilityLabel={`Edit ${contact.name}`} onPress={() => startEdit(index)} disabled={busy} />
+                <AppButton destructive style={ui.actionButton} title="Remove" accessibilityLabel={`Remove ${contact.name}`} onPress={() => confirmRemove(index)} disabled={busy} />
               </View>
             </View>
           ))}
+          </View>
           {formVisible ? (
             <View style={ui.card}>
-              <Text style={styles.label}>{editingIndex === null ? 'Add contact' : 'Edit contact'}</Text>
-              <TextInput style={styles.input} value={name} onChangeText={setName}
-                accessibilityLabel="Contact name" placeholder="Contact name" autoCapitalize="words" editable={!busy} />
-              <TextInput style={styles.input} value={email} onChangeText={setEmail}
-                accessibilityLabel="Email address" placeholder="Email address" keyboardType="email-address"
+              <Text style={ui.title} accessibilityRole="header">{editingIndex === null ? 'Add a contact' : 'Edit contact'}</Text>
+              <Text style={ui.body}>Enter their name and the email address where they should receive alerts.</Text>
+              <Text style={ui.label}>Contact name</Text>
+              <TextInput style={ui.input} value={name} onChangeText={setName}
+                accessibilityLabel="Contact name" placeholder="Enter their full name" placeholderTextColor="#57657B" autoCapitalize="words" editable={!busy} />
+              <Text style={ui.label}>Email address</Text>
+              <TextInput style={ui.input} value={email} onChangeText={setEmail}
+                accessibilityLabel="Email address" placeholder="Enter their email address" placeholderTextColor="#57657B" keyboardType="email-address"
                 autoCapitalize="none" autoCorrect={false} editable={!busy} />
-              <Pressable accessibilityRole="button" style={[styles.button, busy && ui.disabled]} onPress={save} disabled={busy}>
-                <Text style={styles.buttonText}>{busy ? 'Saving…' : 'Save contact'}</Text>
-              </Pressable>
-              {contacts.length > 0 && (
-                <Pressable accessibilityRole="button" style={styles.textAction} onPress={() => { setFormVisible(false); setError(''); }} disabled={busy}>
-                  <Text style={styles.link}>Cancel</Text>
-                </Pressable>
-              )}
+              <View style={ui.divider}>
+              <AppButton title={busy ? 'Saving...' : 'Save contact'} onPress={() => void save()} disabled={busy} />
+              <AppButton secondary title="Cancel" onPress={() => {
+                setFormVisible(false); setEditingIndex(null); setName(''); setEmail(''); setError('');
+              }} disabled={busy} />
+              </View>
+              {!!error && <Text style={ui.error} accessibilityRole="alert">{error}</Text>}
             </View>
           ) : (
-            <Pressable accessibilityRole="button" style={[styles.button, (busy || contacts.length >= 10) && ui.disabled]} onPress={startAdd} disabled={busy || contacts.length >= 10}>
-              <Text style={styles.buttonText}>{contacts.length >= 10 ? 'All 10 contact slots are filled' : 'Add a contact'}</Text>
-            </Pressable>
+            <View style={ui.card}>
+              <Text style={ui.title} accessibilityRole="header">Add someone you trust</Text>
+              <AppButton title={contacts.length >= 10 ? 'All 10 contact slots are filled' : 'Add a contact'} onPress={startAdd} disabled={busy || contacts.length >= 10} />
+            </View>
           )}
-          {!!error && <Text style={styles.error} accessibilityRole="alert">{error}</Text>}
+          {!!error && !formVisible && <Text style={ui.error} accessibilityRole="alert">{error}</Text>}
+          <View style={ui.card}>
+            <Text style={ui.title} accessibilityRole="header">What your contacts receive</Text>
+            <Text style={ui.body}>A confirmed distress alert emails all saved contacts. Your phone location is included when you enable Location Sharing and a position is available.</Text>
+          </View>
         </>
       )}
     </ScrollView>
   );
 }
-
-const styles = StyleSheet.create({
-  label: { fontSize: 16, fontWeight: '600', color: '#172B4D' },
-  input: { borderWidth: 1, borderColor: '#CCD7E6', borderRadius: 12, padding: 14, minHeight: 52, fontSize: 16, backgroundColor: '#FFFFFF', color: '#172B4D' },
-  contact: { padding: 20, borderWidth: 1, borderColor: '#E1E7F0', borderRadius: 16, backgroundColor: '#FFFFFF', gap: 6 },
-  actions: { flexDirection: 'row', gap: 28 },
-  textAction: { minHeight: 44, justifyContent: 'center' },
-  remove: { color: '#A4262C' },
-  button: { backgroundColor: '#173B70', padding: 16, minHeight: 50, borderRadius: 12, marginTop: 8 },
-  buttonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '600', textAlign: 'center' },
-  link: { color: '#173B70', fontSize: 15, fontWeight: '600' },
-  error: { color: '#B00020', marginTop: 16 },
-});

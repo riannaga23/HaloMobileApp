@@ -8,7 +8,7 @@ function createServer(options = {}) {
   const server = http.createServer(async (req, res) => {
     if (req.url === '/health' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      return res.end(JSON.stringify({ service: 'halo-distress-email', locationReportingVersion: 1 }));
+      return res.end(JSON.stringify({ service: 'halo-distress-email', locationReportingVersion: 1, profileReportingVersion: 1, locationPreferenceVersion: 1 }));
     }
     if (req.url !== '/distress' && req.url !== '/api/distress') {
       res.writeHead(404, { 'Content-Type': 'application/json' });

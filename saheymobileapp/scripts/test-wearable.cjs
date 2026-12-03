@@ -312,3 +312,52 @@ test('an immediate completed pattern during the Begin write is buffered and emit
   assert.equal(f.service.getWearableSnapshot().message.text, 'PATTERN SAVED');
   assert.equal(f.service.isWearableSetupRecording(), false);
 });
+
+test('readiness checks permissions and Bluetooth without prompting, scanning or connecting', async () => {
+  const f = fixture();
+  await f.service.refreshWearableReadiness();
+  assert.equal(f.service.getWearableSnapshot().readiness, 'ready');
+  assert.equal(f.service.getWearableSnapshot().phase, 'idle');
+  assert.equal(f.calls.permissionRequests, 0);
+  assert.equal(f.calls.scans, 0);
+  assert.equal(f.calls.connects, 0);
+  const presentation = f.load('src/lib/wearablePresentation.ts').connectionPresentation;
+  assert.equal(presentation(f.service.getWearableSnapshot()).tone, 'ready');
+  assert.equal(presentation(f.service.getWearableSnapshot()).title, 'Ready to connect');
+});
+
+test('blocked Bluetooth readiness never presents a green Ready to connect state', async () => {
+  for (const [options, expected] of [[{ denied: true }, 'permission-required'], [{ bluetoothOff: true }, 'bluetooth-off'], [{ emulator: true }, 'unavailable'], [{ expoGo: true }, 'unavailable']]) {
+    const f = fixture(options);
+    await f.service.refreshWearableReadiness();
+    assert.equal(f.service.getWearableSnapshot().readiness, expected);
+    const presentation = f.load('src/lib/wearablePresentation.ts').connectionPresentation(f.service.getWearableSnapshot());
+    assert.equal(presentation.tone, 'blocked');
+    assert.notEqual(presentation.title, 'Ready to connect');
+    assert.equal(f.calls.permissionRequests, 0);
+    assert.equal(f.calls.scans, 0);
+    if (options.denied || options.expoGo || options.emulator) assert.equal(f.calls.nativeImports, 0);
+  }
+});
+
+test('readiness recovers after permissions or Bluetooth change and remains live on adapter events', async () => {
+  const options = { denied: true };
+  const f = fixture(options);
+  await f.service.refreshWearableReadiness();
+  options.denied = false;
+  await f.service.refreshWearableReadiness();
+  assert.equal(f.service.getWearableSnapshot().readiness, 'ready');
+  f.events.state({ state: 'off' });
+  assert.equal(f.service.getWearableSnapshot().readiness, 'bluetooth-off');
+  f.events.state({ state: 'on' });
+  assert.equal(f.service.getWearableSnapshot().readiness, 'ready');
+  assert.equal(f.calls.permissionRequests, 0);
+});
+
+test('connected wearable with unavailable alerts stays visibly blocked', () => {
+  const f = fixture();
+  const present = f.load('src/lib/wearablePresentation.ts').connectionPresentation;
+  const state = { ...f.service.getWearableSnapshot(), readiness: 'ready', phase: 'connected', connected: board, messageStatus: 'Could not enable messages. Reconnect.' };
+  assert.equal(present(state).tone, 'blocked');
+  assert.equal(present({ ...state, messageStatus: 'Listening for wearable messages.' }).tone, 'ready');
+});

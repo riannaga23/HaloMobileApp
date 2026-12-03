@@ -7,7 +7,7 @@ const ts = require('typescript');
 function fixture(options = {}) {
   const storage = options.storage || new Map();
   const events = {};
-  const calls = { nativeImports: 0, connects: 0, disconnects: 0, scans: 0, notifications: [], emitted: [], writes: [] };
+  const calls = { nativeImports: 0, connects: 0, disconnects: 0, scans: 0, permissionRequests: 0, notifications: [], emitted: [], writes: [] };
   const native = {
     start: async () => {}, checkState: async () => options.bluetoothOff ? 'off' : 'on',
     scan: async scan => { calls.scans++; assert.equal(scan.seconds, 15); assert.equal(scan.serviceUUIDs.length, 0); },
@@ -37,7 +37,9 @@ function fixture(options = {}) {
       Platform: { OS: options.os || 'android', Version: options.androidVersion || 35 },
       PermissionsAndroid: {
         PERMISSIONS: { BLUETOOTH_SCAN: 'scan', BLUETOOTH_CONNECT: 'connect', ACCESS_FINE_LOCATION: 'location' }, RESULTS: { GRANTED: 'granted' },
+        check: async () => !options.denied,
         requestMultiple: async permissions => {
+          calls.permissionRequests++;
           if (options.permissionPromise) await options.permissionPromise;
           return Object.fromEntries(permissions.map(p => [p, options.denied ? 'denied' : 'granted']));
         },
