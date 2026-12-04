@@ -1,14 +1,16 @@
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+﻿import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AppButton, ui } from '../components/ui/app-layout';
 import { WearableMessage } from '../components/wearable-message';
+import { ResumeSetupGuide, useHaloHelp } from '../components/halo-help';
 import { useWearable } from '../hooks/use-wearable';
 import { loadWearableSetup } from '../lib/wearableStorage';
 import { emptyUserProfile, loadUserProfile } from '../lib/userProfile';
 
 export default function MenuScreen() {
   const router = useRouter();
+  const { offerSetupOnce } = useHaloHelp();
   const { skipProfile } = useLocalSearchParams<{ skipProfile?: string }>();
   const wearable = useWearable();
   const messagesUnavailable = !!wearable.connected && /No message notifications|Could not enable messages/.test(wearable.messageStatus);
@@ -20,15 +22,20 @@ export default function MenuScreen() {
     Promise.all([
       loadUserProfile().catch(() => ({ ...emptyUserProfile(), setupComplete: true })),
       loadWearableSetup(),
-    ]).then(([savedProfile, setup]) => {
+    ]).then(async ([savedProfile, setup]) => {
       if (!active) return;
       setProfile(savedProfile);
-      if (!savedProfile.setupComplete && skipProfile !== '1') router.replace({ pathname: '/profile', params: { onboarding: '1' } });
-      else if (!setup.completed) router.replace('/wearable-setup');
+      if (!savedProfile.setupComplete && skipProfile !== '1') {
+        router.replace({ pathname: '/profile', params: { onboarding: '1' } });
+        return;
+      }
+      const offered = await offerSetupOnce(() => active);
+      if (!active) return;
+      if (!offered && !setup.completed) router.replace('/wearable-setup');
       else setCheckingSetup(false);
     }).catch(() => { if (active) router.replace('/wearable-setup'); });
     return () => { active = false; };
-  }, [router, skipProfile]));
+  }, [router, skipProfile, offerSetupOnce]));
   if (checkingSetup) return <View style={[ui.screen, styles.loading]}><ActivityIndicator color="#173B70" accessibilityLabel="Loading Halo setup" /></View>;
   return (
     <ScrollView style={ui.screen} contentContainerStyle={ui.content}>
@@ -41,6 +48,7 @@ export default function MenuScreen() {
         <Text style={ui.heading}>Your safety comes first.</Text>
         <Text style={ui.body}>Stay connected to your bracelet and your trusted circle.</Text>
       </View>
+      <ResumeSetupGuide />
       <View style={[ui.card, wearable.connected && styles.connectionCard, messagesUnavailable && ui.statusBlocked]}>
         <View style={ui.row}>
           <Text style={ui.title}>{messagesUnavailable ? 'Check your Halo' : wearable.connected ? "You're connected" : 'Connect your Halo'}</Text>

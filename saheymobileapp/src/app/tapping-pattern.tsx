@@ -1,9 +1,10 @@
-import { Stack, useFocusEffect, useRouter } from 'expo-router';
+﻿import { Stack, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, AppState, BackHandler, DeviceEventEmitter, Modal, Pressable, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { GuidedSetupStep, useHelpAvailability } from '../components/halo-help';
 import { loadTapCount, saveTapCount } from '../lib/tappingPattern';
 import {
   sendWearableCommand,
@@ -330,9 +331,12 @@ function receiveBraceletTap(count: number) {
 }
 
   const busy = phase === 'saving' || phase === 'loading';
+  useHelpAvailability(busy || phase === 'recording' || dialog !== null);
   const isSaved = phase === 'saved';
-  const title = isSaved ? 'Tapping pattern saved' : phase === 'too-few' ? 'Try your pattern again' : 'Create your pattern';
-  const description = isSaved ? 'Your tap count has been saved on this device.'
+  const title = phase === 'load-error' ? 'Tapping pattern unavailable' : isSaved ? 'Tapping pattern saved' : phase === 'too-few' ? 'Try your pattern again' : 'Create your pattern';
+  const description = phase === 'loading' ? 'Loading your saved tapping pattern.'
+    : phase === 'load-error' ? 'Try loading your pattern again, or return to the setup menu.'
+    : isSaved ? 'Your tap count has been saved on this device.'
     : phase === 'idle' || phase === 'too-few' ? 'Press Begin wearable setup when you are ready to record your tapping pattern.'
       : 'Tap your pattern on your bracelet. Pause for 2 seconds when you’re finished.\nUse at least 3 taps.';
   const status = isSaved ? 'Pattern saved ✓' : phase === 'too-few' ? 'Pattern not saved'
@@ -356,6 +360,12 @@ function receiveBraceletTap(count: number) {
       }} />
       <ScrollView style={styles.screen} bounces={false}
         contentContainerStyle={[styles.container, { paddingBottom: Math.max(insets.bottom, 24) }]}>
+        <View style={styles.intro}>
+          <Text style={styles.sectionLabel}>Pattern instructions</Text>
+          <Text style={styles.heading} accessibilityRole="header">{title}</Text>
+          <Text style={styles.description}>{description}</Text>
+        </View>
+        <GuidedSetupStep id="pattern" complete={isSaved} disabled={busy || phase === 'recording' || dialog !== null} />
         {phase === 'loading' ? (
           <View style={styles.center}>
             <ActivityIndicator color="#172B4D" />
@@ -363,7 +373,6 @@ function receiveBraceletTap(count: number) {
           </View>
         ) : phase === 'load-error' ? (
           <>
-            <Text style={styles.heading}>Tapping pattern unavailable</Text>
             <Text style={styles.error} accessibilityRole="alert">{error}</Text>
             <View style={styles.actions}>
               <Button label="Try again" onPress={() => { void load(); }} />
@@ -372,18 +381,11 @@ function receiveBraceletTap(count: number) {
           </>
         ) : (
           <>
-            <View style={styles.intro}>
-              <Text style={styles.sectionLabel}>Pattern instructions</Text>
-              <Text style={styles.heading} accessibilityRole="header">{title}</Text>
-              <Text style={styles.description}>{description}</Text>
-              <View style={styles.noticeSlot}>
-                {phase === 'too-few' && (
-                  <Text style={styles.warning} accessibilityRole="alert">
-                    You must have at least 3 taps in your pattern.
-                  </Text>
-                )}
-              </View>
-            </View>
+            {phase === 'too-few' && (
+              <Text style={styles.warning} accessibilityRole="alert">
+                You must have at least 3 taps in your pattern.
+              </Text>
+            )}
             <View testID="tap-count" accessible accessibilityRole="text"
               accessibilityLabel={`Taps received: ${count}. ${status}`}
               style={styles.countCard}>
@@ -461,7 +463,6 @@ const styles = StyleSheet.create({
   heading: { fontSize: 26, lineHeight: 33, fontWeight: '700', color: '#172B4D' },
   description: { fontSize: 15, lineHeight: 23, color: '#172B4D' },
   sectionLabel: { fontSize: 12, fontWeight: '700', color: '#173B70', letterSpacing: 1.2, textTransform: 'uppercase' },
-  noticeSlot: { justifyContent: 'center' },
   warning: { color: '#C62828', backgroundColor: '#FFE0E0', borderRadius: 12,
     fontSize: 16, lineHeight: 22, fontWeight: '700', paddingVertical: 10, paddingHorizontal: 16 },
   back: { fontSize: 17, color: '#172B4D', paddingVertical: 8, paddingRight: 12 },

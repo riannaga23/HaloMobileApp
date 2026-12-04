@@ -2,6 +2,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { AppButton, ui } from '../components/ui/app-layout';
+import { HelpButton, useHelpAvailability } from '../components/halo-help';
 import { clearUserProfile, loadUserProfile, saveUserProfile } from '../lib/userProfile';
 
 export default function ProfileScreen() {
@@ -19,6 +20,7 @@ export default function ProfileScreen() {
   const [error, setError] = useState('');
   const saving = useRef(false);
   const mounted = useRef(true);
+  useHelpAvailability(busy);
 
   useEffect(() => {
     mounted.current = true;
@@ -53,7 +55,7 @@ export default function ProfileScreen() {
   }
 
   return <>
-    <Stack.Screen options={{ title: firstRun ? 'Welcome to Halo' : 'Profile settings', headerBackVisible: !firstRun && !busy, gestureEnabled: !firstRun && !busy }} />
+    <Stack.Screen options={{ title: firstRun ? 'Welcome to Halo' : 'Profile settings', headerRight: firstRun ? () => null : () => <HelpButton />, headerBackVisible: !firstRun && !busy, gestureEnabled: !firstRun && !busy }} />
     <ScrollView style={ui.screen} contentContainerStyle={ui.content} keyboardShouldPersistTaps="handled">
       <View style={ui.pageHeader}>
         <Text style={ui.heading}>{firstRun ? 'Make Halo yours.' : 'Your profile'}</Text>

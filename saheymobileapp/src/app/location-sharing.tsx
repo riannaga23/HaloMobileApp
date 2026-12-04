@@ -2,6 +2,7 @@ import * as Location from 'expo-location';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Linking, ScrollView, Switch, Text, View } from 'react-native';
 import { AppButton, ui } from '../components/ui/app-layout';
+import { GuidedSetupStep, useHelpAvailability } from '../components/halo-help';
 import { isLocationSharingEnabled, loadLocationSharing, setLocationSharing, subscribeLocationSharing } from '../lib/locationPreference';
 
 type Access = 'checking' | 'ready' | 'permission-needed' | 'services-off' | 'unavailable';
@@ -58,11 +59,13 @@ export default function LocationSharingScreen() {
     finally { if (mounted.current && attempt === version.current) setEnabling(false); }
   }
   const ready = enabled && access === 'ready';
+  useHelpAvailability(enabling);
   return <ScrollView style={ui.screen} contentContainerStyle={ui.content}>
     <View style={ui.pageHeader}>
       <Text style={ui.heading}>Location sharing</Text>
       <Text style={ui.body}>You control when Halo can use your phone location.</Text>
     </View>
+    <GuidedSetupStep id="location" complete={!loading && ready} disabled={loading || enabling} />
     <View style={ui.card}>
       <Text style={ui.title} accessibilityRole="header">Share my location with Halo</Text>
       <Text style={ui.body}>Allow Halo to request your location for confirmed distress alerts and include a Maps link in emails to your saved emergency contacts.</Text>
