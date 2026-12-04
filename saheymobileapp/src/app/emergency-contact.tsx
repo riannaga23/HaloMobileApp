@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert, ScrollView, Text, TextInput, View } from 'react-native';
 import { AppButton, ui } from '../components/ui/app-layout';
+import { GuidedSetupStep, useHelpAvailability } from '../components/halo-help';
 import { type EmergencyContact, getEmergencyContactEmails, loadEmergencyContacts, saveEmergencyContacts } from '../lib/emergencyContact';
 
 export default function EmergencyContactScreen() {
@@ -12,6 +13,7 @@ export default function EmergencyContactScreen() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  useHelpAvailability(busy);
 
   useEffect(() => {
     let active = true;
@@ -107,6 +109,7 @@ export default function EmergencyContactScreen() {
         <Text style={ui.heading}>Emergency contacts</Text>
         <Text style={ui.body}>Manage your trusted circle. Choose up to 10 people to receive your distress emails.</Text>
       </View>
+      <GuidedSetupStep id="contacts" complete={!loading && contacts.length > 0} disabled={loading || busy || formVisible} />
       {loading ? <Text>Loading contacts…</Text> : (
         <>
           <View style={ui.card}>

@@ -4,6 +4,7 @@ import { ActivityIndicator, AppState, Linking, ScrollView, Text, View } from 're
 import { AppButton, ui } from '../components/ui/app-layout';
 import { useWearable } from '../hooks/use-wearable';
 import { WearableMessage } from '../components/wearable-message';
+import { GuidedSetupStep, useHelpAvailability } from '../components/halo-help';
 import { bluetoothUnavailableReason, connectWearable, disconnectWearable, refreshRememberedWearable,
   refreshWearableReadiness, scanForWearables, skipWearableSetup, stopWearableScan, matchesWearableName } from '../lib/wearable';
 import { connectionPresentation } from '../lib/wearablePresentation';
@@ -24,6 +25,9 @@ export default function WearableSetupScreen() {
   const [leaving, setLeaving] = useState(false);
   const unavailable = bluetoothUnavailableReason();
   const busy = leaving || state.phase === 'permission' || state.phase === 'connecting';
+  useHelpAvailability(busy);
+  const guideReady = state.phase === 'connected' && !!state.connected && state.readiness === 'ready'
+    && /^Listening for/.test(state.messageStatus);
   const devices = state.devices.filter(device => matchesWearableName(device.name) || device.id === state.remembered?.id);
   const error = pageError || connectionError(state.error);
   const presentation = connectionPresentation(state, !!unavailable);
@@ -53,6 +57,7 @@ export default function WearableSetupScreen() {
       <Text style={ui.heading}>Connect your wearable</Text>
       <Text style={ui.body}>Power on your Halo wearable and keep it close to your phone.</Text>
     </View>
+    <GuidedSetupStep id="wearable" complete={guideReady} disabled={busy} />
     <View style={[ui.card, presentation.tone === 'ready' ? ui.statusReady : presentation.tone === 'blocked' ? ui.statusBlocked : ui.statusChecking]} accessibilityLiveRegion="polite">
       <Text style={ui.eyebrow}>Connection status</Text>
       <Text style={[ui.title, presentation.tone === 'ready' ? ui.readyText : presentation.tone === 'blocked' ? ui.blockedText : null]}>{presentation.title}</Text>

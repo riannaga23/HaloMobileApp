@@ -1,9 +1,10 @@
-import { Stack, useFocusEffect, useRouter } from 'expo-router';
+﻿import { Stack, useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, AppState, BackHandler, DeviceEventEmitter, Modal, Pressable, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { GuidedSetupStep, useHelpAvailability } from '../components/halo-help';
 import { loadTapCount, saveTapCount } from '../lib/tappingPattern';
 import {
   sendWearableCommand,
@@ -330,6 +331,7 @@ function receiveBraceletTap(count: number) {
 }
 
   const busy = phase === 'saving' || phase === 'loading';
+  useHelpAvailability(busy || phase === 'recording' || dialog !== null);
   const isSaved = phase === 'saved';
   const title = isSaved ? 'Tapping pattern saved' : phase === 'too-few' ? 'Try your pattern again' : 'Create your pattern';
   const description = isSaved ? 'Your tap count has been saved on this device.'
@@ -413,6 +415,7 @@ function receiveBraceletTap(count: number) {
             </View>
           </>
         )}
+        <GuidedSetupStep id="pattern" complete={isSaved} disabled={busy || phase === 'recording' || dialog !== null} />
       </ScrollView>
       <Modal visible={dialog !== null} transparent animationType="fade" onRequestClose={closeDialog} statusBarTranslucent>
         <View style={styles.backdrop}>
