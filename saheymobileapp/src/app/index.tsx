@@ -48,6 +48,7 @@ export default function MenuScreen() {
         <Text style={ui.heading}>Your safety comes first.</Text>
         <Text style={ui.body}>Stay connected to your bracelet and your trusted circle.</Text>
       </View>
+      <ResumeSetupGuide />
       <View style={[ui.card, wearable.connected && styles.connectionCard, messagesUnavailable && ui.statusBlocked]}>
         <View style={ui.row}>
           <Text style={ui.title}>{messagesUnavailable ? 'Check your Halo' : wearable.connected ? "You're connected" : 'Connect your Halo'}</Text>
@@ -58,7 +59,6 @@ export default function MenuScreen() {
         <AppButton secondary title="Manage wearable" onPress={() => router.push('/wearable-setup')} />
       </View>
       <WearableMessage />
-      <ResumeSetupGuide />
       <View style={ui.card}>
         <View style={ui.sectionHeader}>
           <Text style={ui.eyebrow}>Your safety tools</Text>
