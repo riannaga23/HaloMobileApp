@@ -597,6 +597,41 @@ These endpoints are not interchangeable.
 
 Restart the appropriate server after changing the configuration.
 
+## "Alert needs attention" / "Your alert could not be confirmed"
+
+The app can show "Your alert could not be confirmed. Check your internet connection and try again." after a confirmed distress signal even when Bluetooth works and the computer's email server is running. This is a generic failure message; it does not identify the underlying error.
+
+For the **standalone email server over Android USB**, check port forwarding first. If `saheymobileapp/.env.local` contains `EXPO_PUBLIC_DISTRESS_EMAIL_URL=http://127.0.0.1:8787/distress`, the phone needs a separate forwarding rule for **8787**. Forwarding Metro's port **8083** alone does not make the email server reachable. On the phone, `127.0.0.1` refers to the phone itself until ADB forwarding connects it to the computer.
+
+1. Connect the phone to the computer running the email server and authorize USB debugging.
+2. Keep `npm run email:server` running in a terminal opened in `saheymobileapp`. Keep Expo running in another terminal.
+3. After starting Expo, run these commands in Windows PowerShell:
+
+   ```powershell
+   $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
+   & $adb devices
+   & $adb reverse tcp:8083 tcp:8083
+   & $adb reverse tcp:8787 tcp:8787
+   & $adb reverse --list
+   ```
+
+   The phone must appear as `device`, and the forwarding list must include both `tcp:8083 tcp:8083` and `tcp:8787 tcp:8787`. If multiple devices are connected, add `-s YOUR_DEVICE_ID` immediately after `& $adb` in each reverse command. On macOS, use `adb` in place of `& $adb` and omit the PowerShell variable assignment.
+
+4. Open `http://127.0.0.1:8787/health` in the **phone's browser**. A working connection returns JSON containing `"service":"halo-distress-email"`; this check sends no email. Opening the same URL on the computer only tests the computer's connection.
+5. Retry a controlled distress signal. The old failure card may remain until the next attempt updates it.
+
+**Check the forwarding rules again after reconnecting USB, restarting the phone, or resetting ADB.** These actions can remove the rules; restarting the app or email server does not recreate them.
+
+For this USB setup, leave `HALO_EMAIL_HOST` unset or use `HALO_EMAIL_HOST=127.0.0.1`. Its value is only a bind address, without `http://`, a port, or a path. A Wi-Fi setup instead needs `HALO_EMAIL_HOST=0.0.0.0` and an app endpoint using the computer's LAN IP; `0.0.0.0` is not a phone endpoint URL.
+
+If `/health` cannot be reached on the computer either, check the email-server terminal for startup errors. If it works on the phone but the alert still fails, connectivity alone does not explain the failure: inspect the underlying submission error and provider response before changing the configuration again.
+For future sessions, run this PowerShell command after starting Expo, with the phone connected:
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" reverse tcp:8787 tcp:8787
+Verify it with:
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" reverse --list
+The output must include:
+UsbFfs tcp:8787 tcp:8787
+
 ## Email server reports missing credentials
 
 Verify that `.env.local` contains:
