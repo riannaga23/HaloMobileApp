@@ -52,6 +52,8 @@ Run `npm test` and `npm run typecheck` to verify the flow with mocked provider r
 
 The app screens contain wearable setup, tapping-pattern recording, emergency contacts, location preferences, profile settings, and alert status. Distress simulation, email previews, manual test email controls and their API route, raw Bluetooth/GPS displays, and the starter Explore route have been removed. Technical transport errors remain available internally while the UI presents plain-language guidance. Expo's development-client menu is supplied by the development build; use a release build when preparing a production app, together with a production-ready alert backend.
 
+For an "Alert needs attention" / "Your alert could not be confirmed" error with the standalone server over USB, follow the [port-forwarding troubleshooting steps](../README.md#alert-needs-attention--your-alert-could-not-be-confirmed). The phone needs port **8787** forwarded separately from Metro's **8083**; restarting the app or email server does not restore missing ADB rules.
+
 ## Get started
 
 1. Install dependencies
